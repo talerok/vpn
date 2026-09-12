@@ -49,24 +49,36 @@ public final class MenuBarController: ObservableObject {
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "AwgRoute status")?
             .withSymbolConfiguration(cfg)
         image?.isTemplate = false
-        let tinted = image?.tinted(with: color(for: tunnel.phase))
+        let tinted = image?.tinted(with: color(for: tunnel))
         item.button?.image = tinted
-        item.button?.toolTip = "AwgRoute — \(EngineText.label(tunnel.phase))"
+        item.button?.toolTip = "AwgRoute — \(title(for: tunnel))"
     }
 
-    private func color(for phase: TunnelPhase) -> NSColor {
-        switch phase {
-        case .down:                       .systemGray
-        case .activating, .deactivating:  .systemYellow
-        case .up:                         .systemGreen
-        case .failed:                     .systemRed
+    /// Цвет и подпись считаются от СВЯЗИ, а не только от фазы.
+    ///
+    /// Пока связи с движком нет, состояния туннеля мы не знаем. Раньше `nil`
+    /// схлопывался в `.down`: демон перезапускался при обновлении, туннель
+    /// продолжал работать, а иконка становилась серой и меню предлагало
+    /// «Connect» — то есть статус-бар прямо врал о том, идёт трафик через VPN
+    /// или нет. Неизвестность показываем неизвестностью.
+    private func color(for tunnel: TunnelStore) -> NSColor {
+        guard tunnel.isEngineAvailable else { return .systemGray.withAlphaComponent(0.4) }
+        switch tunnel.phase {
+        case .down:                       return .systemGray
+        case .activating, .deactivating:  return .systemYellow
+        case .up:                         return .systemGreen
+        case .failed:                     return .systemRed
         }
+    }
+
+    private func title(for tunnel: TunnelStore) -> String {
+        tunnel.isEngineAvailable ? EngineText.label(tunnel.phase) : EngineText.label(tunnel.link)
     }
 
     private func rebuildMenu() {
         guard let item = statusItem, let tunnel else { return }
         let menu = NSMenu()
-        menu.addItem(.disabled("AwgRoute — \(EngineText.label(tunnel.phase))"))
+        menu.addItem(.disabled("AwgRoute — \(title(for: tunnel))"))
         if let active = profiles?.activeProfile {
             menu.addItem(.disabled("Profile: \(active.name)"))
         } else {
@@ -99,9 +111,15 @@ public final class MenuBarController: ObservableObject {
         return tunnel.desired.isUp ? "Disconnect" : "Connect"
     }
 
+    /// Переходная фаза команду НЕ запрещает.
+    ///
+    /// Так записано в контракте фазы: команды принимает сверяющий цикл, а не
+    /// транспорт, и фаза существует только для индикации. Запрет здесь оборачивался
+    /// мёртвой кнопкой: при неподнимающемся профиле движок ходит по кругу
+    /// «активация → отказ → активация», и отменить заказ можно было, только попав
+    /// в короткое окно отказа.
     private func canToggle() -> Bool {
-        guard let tunnel, tunnel.isEngineAvailable, !tunnel.isBusy,
-              !tunnel.phase.isTransitioning else { return false }
+        guard let tunnel, tunnel.isEngineAvailable, !tunnel.isBusy else { return false }
         return tunnel.desired.isUp || profiles?.activeProfile != nil
     }
 

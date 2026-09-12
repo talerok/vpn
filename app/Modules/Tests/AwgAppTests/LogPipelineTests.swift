@@ -79,7 +79,7 @@ final class LogPipelineTests: XCTestCase {
         // Главное изменение: пока туннеля нет, за файлом не следим вообще —
         // раньше опрос крутился всегда, даже когда писать в лог было некому.
         let source = FakeLogSource()
-        _ = LogViewModel(source: source, fileURL: file, phaseUpdates: { AsyncStream { $0.finish() } })
+        _ = LogViewModel(source: source, fileURL: file, phaseUpdates: { AsyncStream<TunnelPhase?> { $0.finish() } })
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(source.followCount, 0)
     }
@@ -87,7 +87,7 @@ final class LogPipelineTests: XCTestCase {
     @MainActor
     func testFollowsWhileRunning() async throws {
         let source = FakeLogSource()
-        let (stream, cont) = AsyncStream<TunnelPhase>.makeStream()
+        let (stream, cont) = AsyncStream<TunnelPhase?>.makeStream()
         let vm = LogViewModel(source: source, fileURL: file, phaseUpdates: { stream })
 
         cont.yield(.up(pid: 1, since: Date()))
@@ -100,9 +100,28 @@ final class LogPipelineTests: XCTestCase {
     }
 
     @MainActor
+    func testLostEngineIsNotMistakenForAStoppedTunnel() async throws {
+        // Демон перезапускается при обновлении и по kickstart, туннель при этом
+        // продолжает работать. Раньше `nil` из потока схлопывался в `.down`, и
+        // панель писала «tunnel stopped» и отцеплялась от файла до конца сессии.
+        let source = FakeLogSource()
+        let (stream, cont) = AsyncStream<TunnelPhase?>.makeStream()
+        let vm = LogViewModel(source: source, fileURL: file,
+                              phaseUpdates: { stream }, gracePeriod: .milliseconds(100))
+
+        cont.yield(.up(pid: 1, since: Date()))
+        try await Task.sleep(for: .milliseconds(150))
+        cont.yield(nil)
+        try await Task.sleep(for: .milliseconds(400))
+
+        XCTAssertFalse(source.isCancelled, "связь с движком пропала, а не туннель")
+        XCTAssertFalse(vm.lines.contains { $0.contains("tunnel stopped") }, vm.lines.joined())
+    }
+
+    @MainActor
     func testUnfollowsAfterGraceAndMarksLast() async throws {
         let source = FakeLogSource()
-        let (stream, cont) = AsyncStream<TunnelPhase>.makeStream()
+        let (stream, cont) = AsyncStream<TunnelPhase?>.makeStream()
         let vm = LogViewModel(source: source, fileURL: file,
                               phaseUpdates: { stream }, gracePeriod: .milliseconds(300))
 
@@ -127,7 +146,7 @@ final class LogPipelineTests: XCTestCase {
     func testShowsHistoryWithoutFollowing() async throws {
         let source = FakeLogSource()
         source.history = ["прошлая сессия"]
-        let vm = LogViewModel(source: source, fileURL: file, phaseUpdates: { AsyncStream { $0.finish() } })
+        let vm = LogViewModel(source: source, fileURL: file, phaseUpdates: { AsyncStream<TunnelPhase?> { $0.finish() } })
         XCTAssertEqual(vm.lines, ["прошлая сессия"])
         XCTAssertEqual(source.followCount, 0, "история — разовым чтением, без подписки")
     }
@@ -167,7 +186,7 @@ final class LogMarkerTests: XCTestCase {
         let source = FakeLogSource()
         let vm = LogViewModel(source: source,
                               fileURL: URL(fileURLWithPath: "/dev/null"),
-                              phaseUpdates: { AsyncStream { $0.finish() } },
+                              phaseUpdates: { AsyncStream<TunnelPhase?> { $0.finish() } },
                               gracePeriod: .milliseconds(50))
         return (vm, source)
     }

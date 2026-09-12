@@ -51,6 +51,11 @@ shared :: Sources/AwgDomain/Entities/RoutingRules.swift :: for tag in referenced
 shared :: Sources/AwgConfig/SingBoxConfig.swift :: ["protocol": "dns", "action": "hijack-dns"], :: [:], :: служебные правила sniff и hijack-dns
 shared :: Sources/AwgConfig/SingBoxConfig.swift :: "http_client": ["domain_resolver": ["server": "local"]], :: "http_client": [:], :: системный резолвер для скачивания наборов правил
 shared :: Sources/AwgConfig/LegacyRulesImport.swift :: guard !matchers.isEmpty else { :: if false { :: правило, потерявшее все условия при переводе, не превращается в «всё сюда»
+app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: try await session.setDesired(desired) :: snapshot = try await session.setDesired(desired) :: снимок только из потока, ответ его не затирает
+app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: self.claimedGeneration != value.generation { :: true { :: одна попытка присвоения на поколение
+app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: else if self.isReachable() { .unavailable } :: else if true { .unavailable } :: «движка нет» отличается от «связь потеряна»
+app/Modules :: Sources/AwgPresentation/LogViewModel.swift :: guard let phase else { return } :: guard let phase = phase ?? .down as TunnelPhase? else { return } :: потеря связи не выдаётся за остановку туннеля
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard adoptRunningTunnelMatches(spec) else { :: if false { :: claim не трогает чужой работающий туннель
 
 # ── Известно НЕ покрытое ──
 #

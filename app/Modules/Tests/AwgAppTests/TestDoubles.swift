@@ -22,7 +22,7 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
     var lastDesired: DesiredTunnelState?
     var failure: EngineError?
 
-    let isReachable = true
+    var isReachable = true
 
     func snapshot() async throws(EngineError) -> EngineSnapshot {
         if let failure { throw failure }
@@ -37,6 +37,20 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
                              desired: desired.isUp
                                 ? .up(profileID: UUID(), profileName: "office")
                                 : .down)
+    }
+
+    /// Что ответить на `claim`. По умолчанию — «не совпало»: именно этот случай
+    /// опаснее, и подделка не должна делать его незаметным.
+    var claimResult: Result<EngineSnapshot, EngineError> = .failure(.rejected(.doesNotMatchRunningTunnel))
+    private(set) var claimed: [TunnelSpec] = []
+
+    @discardableResult
+    func claim(_ spec: TunnelSpec) async throws(EngineError) -> EngineSnapshot {
+        claimed.append(spec)
+        switch claimResult {
+        case .success(let snapshot): return snapshot
+        case .failure(let error):    throw error
+        }
     }
 
     func snapshots() -> AsyncStream<EngineSnapshot?> {

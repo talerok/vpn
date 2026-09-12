@@ -189,6 +189,12 @@ public struct TunnelView: View {
             }
             .padding(.bottom, 4)
 
+            if tunnel.isRunningSomeoneElse(than: profile.id) {
+                foreignTunnelBanner
+            } else if tunnel.isRunningUnclaimedTunnel {
+                unclaimedTunnelBanner(profile)
+            }
+
             if let failure = tunnel.lastFailure {
                 Text(EngineText.describe(failure))
                     .font(.caption).foregroundStyle(.red).textSelection(.enabled)
@@ -308,14 +314,61 @@ public struct TunnelView: View {
     /// Пока движок переподключается после сбоя, туннель не поднят — но заказан, и
     /// осмысленное действие здесь «отключить», а не «подключить». Раньше кнопка
     /// смотрела на факт и в этот момент предлагала подключиться заново.
+    /// Переходная фаза кнопку НЕ блокирует — так записано в контракте фазы:
+    /// команды принимает сверяющий цикл, а не транспорт, фаза нужна для индикации.
+    /// Блокировка здесь оборачивалась мёртвой кнопкой: при неподнимающемся профиле
+    /// движок ходит «активация → отказ → активация», и отменить заказ удавалось,
+    /// только попав в короткое окно отказа.
     private var canToggle: Bool {
-        // Во время перехода жать нечего: пока идёт заказанная остановка, подпись
-        // берётся из желаемого состояния и предлагает «Connect», а нажатие
-        // отправило бы «поднять» посреди разборки.
-        guard tunnel.isEngineAvailable, !tunnel.isBusy, !tunnel.phase.isTransitioning else {
-            return false
-        }
+        guard tunnel.isEngineAvailable, !tunnel.isBusy else { return false }
         return tunnel.desired.isUp || profiles.activeProfile != nil
+    }
+
+    /// Работает туннель ЧУЖОГО профиля.
+    ///
+    /// Без этого экран показывал карточку выбранного профиля вместе с зелёным
+    /// «Connected»: достаточно было выбрать профиль, у которого не собирается
+    /// спека, — заказ падал, движок держал прежний, а пользователь был уверен, что
+    /// выходит через выбранный.
+    private var foreignTunnelBanner: some View {
+        let name = tunnel.desired.profileName ?? "another profile"
+        return HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text("The running tunnel belongs to “\(name)”, not to this profile.")
+                .font(.caption)
+            Spacer()
+            if let running = tunnel.runningProfileID,
+               profiles.profiles.contains(where: { $0.id == running }) {
+                Button("Switch to it") { profiles.activeID = running }
+                    .buttonStyle(.link)
+            }
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    /// Движок держит туннель, но не знает, чей он.
+    ///
+    /// Приложение НЕ угадывает: попытка присвоить уже сделана командой `claim`,
+    /// и раз мы здесь — она не совпала. Дальше решает человек, потому что
+    /// молчаливый перезапуск отправил бы трафик в другую страну.
+    private func unclaimedTunnelBanner(_ profile: Profile) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "questionmark.circle.fill").foregroundStyle(.secondary)
+            Text("A tunnel is running, but it was not built from “\(profile.name)”.")
+                .font(.caption)
+            Spacer()
+            Button("Reconnect using this profile") {
+                Task { await tunnel.reapply(profile: profile) }
+            }
+            .buttonStyle(.link)
+            .disabled(tunnel.isBusy)
+            Button("Disconnect") { Task { await tunnel.disconnect() } }
+                .buttonStyle(.link)
+                .disabled(tunnel.isBusy)
+        }
+        .padding(8)
+        .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private var connectLabel: String {

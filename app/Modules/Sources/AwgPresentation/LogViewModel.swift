@@ -35,7 +35,7 @@ public final class LogViewModel: ObservableObject {
 
     public init(source: LogSource,
                 fileURL: URL,
-                phaseUpdates: @escaping @Sendable () -> AsyncStream<TunnelPhase>,
+                phaseUpdates: @escaping @Sendable () -> AsyncStream<TunnelPhase?>,
                 gracePeriod: Duration = .seconds(3)) {
         self.source = source
         self.fileURL = fileURL
@@ -67,7 +67,12 @@ public final class LogViewModel: ObservableObject {
 
     // MARK: - Правило
 
-    func handle(_ phase: TunnelPhase) {
+    func handle(_ phase: TunnelPhase?) {
+        // Связи с движком нет — состояние туннеля НЕИЗВЕСТНО. Отцепляться от файла
+        // и писать «tunnel stopped» здесь нельзя: демон перезапускается при
+        // обновлении и по kickstart, туннель при этом продолжает работать, а панель
+        // объявляла его остановленным и замолкала до конца сессии.
+        guard let phase else { return }
         defer { sawAnyPhase = true }
         // Первое сообщение — это снимок текущего состояния, а не переход.
         if !sawAnyPhase, phase == .down { return }

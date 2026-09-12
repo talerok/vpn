@@ -10,7 +10,14 @@ import AwgDomain
 /// отмена текущей операции, отложенное переподключение после сна. Всё это
 /// существовало потому, что намерение хранилось в процессе, который умирает первым.
 ///
-/// Теперь желаемое состояние живёт в движке. Здесь остались две команды и подписка.
+/// Теперь желаемое состояние живёт в движке. Здесь остались команды и подписка.
+///
+/// **Снимок присваивается ТОЛЬКО из потока событий.** Ответ на команду его не
+/// трогает, хотя и содержит. Причина: ответ и события ехали двумя путями, ответ
+/// приходил позже и затирал более свежее событие. Практический вид дефекта —
+/// «Connecting…» с неактивной кнопкой навсегда: движок успевал опубликовать `up`
+/// раньше, чем возвращался ответ с `activating`, а следующего события уже не
+/// будет, потому что состояние больше не меняется. Один поток — один порядок.
 @MainActor
 public final class TunnelStore: ObservableObject {
 
@@ -31,6 +38,11 @@ public final class TunnelStore: ObservableObject {
     /// профилей: зеркалу состояния незачем знать про коллекцию.
     private let activeProfile: @MainActor () -> Profile?
     private var observation: Task<Void, Never>?
+    /// Поколение, для которого уже пробовали вернуть определённость.
+    ///
+    /// Без него попытка повторялась на каждое событие подхваченного туннеля.
+    private var claimedGeneration: UInt64?
+    private let isReachable: @Sendable () -> Bool
 
     public init(session: EngineSession,
                 buildSpec: BuildTunnelSpec,
@@ -38,6 +50,7 @@ public final class TunnelStore: ObservableObject {
         self.session = session
         self.buildSpec = buildSpec
         self.activeProfile = activeProfile
+        self.isReachable = { session.isReachable }
         observe()
     }
 
@@ -48,6 +61,26 @@ public final class TunnelStore: ObservableObject {
     public var phase: TunnelPhase { snapshot?.phase ?? .down }
     public var desired: DesiredSummary { snapshot?.desired ?? .down }
     public var isEngineAvailable: Bool { link == .connected }
+
+    /// Профиль, из которого собран работающий туннель, по данным движка.
+    /// nil — туннеля нет либо движок его подхватил и сам не знает, чей он.
+    public var runningProfileID: UUID? {
+        guard phase.isUp, case .up(let id, _) = desired else { return nil }
+        return id
+    }
+
+    /// Работает ли туннель ЧУЖОГО профиля — не того, что показан на экране.
+    ///
+    /// Экран показывал карточку выбранного профиля вместе с зелёным «Connected»,
+    /// хотя движок держал другой: достаточно было выбрать профиль, у которого не
+    /// собирается спека. Пользователь при этом уверен, что выходит через B.
+    public func isRunningSomeoneElse(than profileID: UUID?) -> Bool {
+        guard let running = runningProfileID, let profileID else { return false }
+        return running != profileID
+    }
+
+    /// Движок держит туннель, но не знает, из какого профиля тот собран.
+    public var isRunningUnclaimedTunnel: Bool { desired == .adopted && phase.isUp }
 
     // MARK: - Команды
 
@@ -86,9 +119,29 @@ public final class TunnelStore: ObservableObject {
     /// Соединение при этом не рвётся: движок сверяет отпечаток конфига на диске с
     /// тем, что получилось бы из присланного профиля, и при совпадении просто
     /// принимает работающий туннель как применённый.
-    public func reassertIfAdopted(profile: Profile?) async {
-        guard desired == .adopted, !isBusy, let profile else { return }
-        await connect(profile: profile)
+    /// Вернуть определённость подхваченному туннелю — не трогая его.
+    ///
+    /// Шлёт `claim`, а не обычный заказ. Разница в цене ошибки: приложение знает
+    /// свой ВЫБРАННЫЙ профиль, но не знает, из какого собран туннель, подхваченный
+    /// демоном после перезапуска, — выбор мог смениться, пока демона не было.
+    /// Обычный заказ на несовпавшей спеке снёс бы работающий туннель и поднял
+    /// другой: молча, без действий пользователя, с чужим выходом в сеть.
+    /// `claim` при несовпадении не делает ничего, и тогда решает человек.
+    @discardableResult
+    public func claimIfAdopted(profile: Profile?) async -> Bool {
+        guard isRunningUnclaimedTunnel, !isBusy, let profile else { return false }
+        let spec: TunnelSpec
+        do { spec = try buildSpec(profile: profile) } catch { return false }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            try await session.claim(spec)
+            return true
+        } catch {
+            // Не совпало — это не отказ, о котором надо кричать: туннель работает,
+            // просто он не из этого профиля. Скажет об этом экран, спокойно.
+            return false
+        }
     }
 
     /// Явная сверка. Обычно достаточно потока событий; это — когда состояние нужно
@@ -100,17 +153,21 @@ public final class TunnelStore: ObservableObject {
         // показывался как «не подключено». Следом ломалось переприменение
         // подхваченного туннеля: оно смотрит на желаемое состояние, которое к
         // этому моменту уже обнулилось.
-        if let latest = try? await session.snapshot() {
-            snapshot = latest
-            link = .connected
-        }
+        // Ответ никуда не присваиваем: он приедет тем же потоком, что и события,
+        // и в общем с ними порядке. Здесь важно лишь то, что движок ответил.
+        if (try? await session.snapshot()) != nil { link = .connected }
     }
 
     // MARK: - Поток для наблюдателей
 
-    /// Поток фаз — для панели логов: она по нему решает, следить ли за файлом.
-    public nonisolated func phaseUpdates() -> AsyncStream<TunnelPhase> {
-        updates { $0?.phase ?? .down }
+    /// Поток фаз. `nil` — состояние НЕИЗВЕСТНО, а не «туннель снят».
+    ///
+    /// Раньше здесь стояло `?? .down`, и потеря связи с движком превращалась в
+    /// «туннель выключен» для всех, кто читает этот поток: иконка в статус-баре
+    /// серела, панель логов писала «tunnel stopped» и отцеплялась от файла — при
+    /// живом, работающем туннеле. Врали три поверхности из четырёх.
+    public nonisolated func phaseUpdates() -> AsyncStream<TunnelPhase?> {
+        updates { $0?.phase }
     }
 
     /// Поток «туннель поднят с этого момента». nil — туннеля нет.
@@ -158,7 +215,9 @@ public final class TunnelStore: ObservableObject {
         isBusy = true
         lastFailure = nil
         do {
-            snapshot = try await session.setDesired(desired)
+            // Снимок из ответа НЕ присваиваем — см. заголовок типа. Ответ значит
+            // «принято», состояние приезжает потоком.
+            try await session.setDesired(desired)
             link = .connected
         } catch {
             lastFailure = .engine(error)
@@ -175,7 +234,13 @@ public final class TunnelStore: ObservableObject {
             for await value in stream {
                 guard let self else { return }
                 self.snapshot = value
-                self.link = value == nil ? .unavailable : .connected
+                // «Движка нет» и «связь была и пропала» лечатся по-разному, и
+                // показывать надо разное: первое — «установите движок», второе —
+                // «состояние неизвестно». Раньше первое не показывалось вовсе, и
+                // вкладка туннеля вечно писала «подключаемся к движку».
+                self.link = if value != nil { .connected }
+                            else if self.isReachable() { .unavailable }
+                            else { .notInstalled }
                 // Ошибка команды гаснет, когда заказанное всё-таки случилось.
                 // Иначе экран показывает зелёное «Connected» и красное «движок не
                 // отвечает» одновременно — с прошлой, уже неактуальной попытки.
@@ -185,8 +250,15 @@ public final class TunnelStore: ObservableObject {
                 // если движок перезапускался позже, состояние оставалось
                 // неопределённым до следующего запуска приложения. А неопределённое
                 // не переживает сна: спеки для него нет.
-                if value?.desired == .adopted {
-                    await self.reassertIfAdopted(profile: self.activeProfile())
+                // Решение принимаем по ТОЛЬКО ЧТО ПРИШЕДШЕМУ значению, а не по
+                // полю хранилища: раньше проверка смотрела на снимок, который сама
+                // же и записала, а пока висело ожидание, в потоке копились новые
+                // значения — и лежавший там `.adopted` снова затирал свежее
+                // состояние и снова слал команду.
+                if let value, value.desired == .adopted, value.phase.isUp,
+                   self.claimedGeneration != value.generation {
+                    self.claimedGeneration = value.generation
+                    await self.claimIfAdopted(profile: self.activeProfile())
                 }
             }
         }
@@ -200,6 +272,9 @@ public enum EngineLink: Equatable, Sendable {
     case connected
     /// Связь была и потеряна: состояние туннеля неизвестно.
     case unavailable
+    /// Движка нет на месте — сокета не существует. Лечится установкой, а не
+    /// ожиданием, и сказать об этом надо прямо.
+    case notInstalled
 }
 
 /// Почему команда не прошла.

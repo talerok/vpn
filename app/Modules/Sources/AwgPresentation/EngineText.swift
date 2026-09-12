@@ -17,6 +17,10 @@ public enum EngineText {
             "The engine could not read the request: \(detail)"
         case .specRejected(let reason):
             describe(reason)
+        case .nothingToClaim:
+            "There is no adopted tunnel to claim."
+        case .doesNotMatchRunningTunnel:
+            "The running tunnel was not built from this profile, so it was left alone."
         case .backendMissing(let path):
             "The backend binary is missing at \(path). Reinstall the engine."
         case .backendRejectedConfig(let detail):
@@ -150,17 +154,19 @@ public enum EngineText {
 
     public static func label(_ link: EngineLink) -> String {
         switch link {
-        case .unknown:     "Connecting to the engine…"
-        case .connected:   "Connected"
-        case .unavailable: "Tunnel state unknown"
+        case .unknown:      "Connecting to the engine…"
+        case .connected:    "Connected"
+        case .unavailable:  "Tunnel state unknown"
+        case .notInstalled: "Engine not installed"
         }
     }
 
     public static func hint(_ link: EngineLink) -> String {
         switch link {
-        case .unknown:     "Talking to the engine…"
-        case .connected:   ""
-        case .unavailable: "The engine is not responding — see Settings"
+        case .unknown:      "Talking to the engine…"
+        case .connected:    ""
+        case .unavailable:  "The engine is not responding — see Settings"
+        case .notInstalled: "Install the engine in Settings to use the tunnel"
         }
     }
 

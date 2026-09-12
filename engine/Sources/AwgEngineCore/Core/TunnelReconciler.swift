@@ -194,6 +194,40 @@ actor TunnelReconciler {
         return .success(snapshot())
     }
 
+    /// Признать подхваченный туннель собранным из этой спеки — если это правда.
+    ///
+    /// Отдельно от `setDesired` из-за цены ошибки. Приложение знает свой выбранный
+    /// профиль, но не знает, из какого профиля собран туннель, который демон
+    /// подхватил после перезапуска: выбор мог смениться, пока демона не было.
+    /// Обычный заказ на несовпавшей спеке снёс бы работающий туннель и поднял
+    /// другой — без единого действия пользователя, молча, с чужим выходом в сеть.
+    ///
+    /// Здесь при несовпадении не делается ничего, и об этом говорится вслух.
+    func claim(_ spec: TunnelSpec) async -> Result<EngineSnapshot, EngineFault> {
+        do {
+            try SingBoxConfig.validate(spec: spec)
+        } catch {
+            return .failure(.specRejected(error))
+        }
+        guard adopted else { return .failure(.nothingToClaim) }
+
+        // Сверка побайтная: рендер детерминирован, и совпадение означает, что
+        // работающий процесс запущен ровно из этой спеки.
+        guard adoptRunningTunnelMatches(spec) else {
+            log.info("refusing to claim the running tunnel as '\(spec.profileName)': it does not match")
+            return .failure(.doesNotMatchRunningTunnel)
+        }
+
+        generation += 1
+        desired = .up(spec)
+        adopted = false
+        appliedGeneration = generation
+        attempt = 0
+        log.info("the running tunnel is claimed as '\(spec.profileName)' generation=\(generation)")
+        publish()
+        return .success(snapshot())
+    }
+
     // MARK: - Внешние события
 
     /// Периодическая сверка. Backend может умереть сам, и узнать об этом можно
@@ -451,11 +485,11 @@ actor TunnelReconciler {
     /// туннель, ради сохранения которого подхват и сделан.
     private func adoptRunningTunnelIfItMatches(_ spec: TunnelSpec,
                                                generation target: UInt64) async -> Bool {
-        guard let existing = adoptedConfig else { return false }
-        let runtime = SingBoxConfig.Runtime(cacheFilePath: config.backendCache)
-        guard let candidate = try? SingBoxConfig.render(spec: spec, runtime: runtime),
-              candidate == existing,
-              case .running(let pid) = await backend.poll() else {
+        guard adoptRunningTunnelMatches(spec) else {
+            adoptedConfig = nil
+            return false
+        }
+        guard case .running(let pid) = await backend.poll() else {
             adoptedConfig = nil
             return false
         }
@@ -469,6 +503,26 @@ actor TunnelReconciler {
         attempt = 0
         setPhase(.up(pid: pid, since: now()))
         return true
+    }
+
+    /// Собран ли работающий туннель ровно из этой спеки.
+    ///
+    /// Тождество здесь — по отрендеренному конфигу, а не по имени профиля: имя в
+    /// конфиг не попадает. Два профиля с одинаковым сервером, ключами и правилами
+    /// неразличимы для сверки, и это верно — туннель у них один и тот же.
+    ///
+    /// Сверка побайтная и без единого ожидания: рендер детерминирован, а всё, что
+    /// нужно для сравнения, уже лежит в памяти. Отсутствие `await` здесь не мелочь —
+    /// именно на ожидании внутри быстрого пути подхвата открывалось окно, в котором
+    /// машина успевала уснуть, а мы объявляли туннель поднятым при уже снятом
+    /// DNS-override.
+    private func adoptRunningTunnelMatches(_ spec: TunnelSpec) -> Bool {
+        guard let existing = adoptedConfig else { return false }
+        let runtime = SingBoxConfig.Runtime(cacheFilePath: config.backendCache)
+        guard let candidate = try? SingBoxConfig.render(spec: spec, runtime: runtime) else {
+            return false
+        }
+        return candidate == existing
     }
 
     /// Снять всё, что мы навязали системе. Порядок обратный установке: сначала

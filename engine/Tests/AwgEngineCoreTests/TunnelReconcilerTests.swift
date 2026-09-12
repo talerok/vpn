@@ -381,6 +381,51 @@ final class TunnelReconcilerTests: XCTestCase {
         XCTAssertTrue(snapshot.phase.isUp)
     }
 
+    func testClaimingWithAForeignProfileChangesNothing() async throws {
+        // Приложение знает свой ВЫБРАННЫЙ профиль, но не знает, из какого собран
+        // туннель, подхваченный после перезапуска демона: выбор мог смениться, пока
+        // демона не было. Обычный заказ на несовпавшей спеке снёс бы работающий
+        // туннель и поднял другой — молча, с чужим выходом в сеть. `claim` при
+        // несовпадении обязан не делать ничего.
+        let runtime = SingBoxConfig.Runtime(cacheFilePath: Sample.configuration().backendCache)
+        vault.seed(try SingBoxConfig.render(spec: Sample.spec(name: "office"), runtime: runtime))
+        await backend.set(state: .running(pid: 777))
+        await attach()
+        await reconciler.adopt()
+
+        // Различаются именно параметры туннеля, а не имя: сверка идёт по
+        // отрендеренному конфигу. Два профиля с одинаковым сервером, ключами и
+        // правилами дают один и тот же конфиг — и присвоить работающий туннель
+        // любому из них одинаково безвредно, чем бы он ни назывался.
+        let result = await reconciler.claim(Sample.spec(name: "berlin", dns: ["9.9.9.9"]))
+
+        guard case .failure(let fault) = result else {
+            return XCTFail("чужой профиль присваивать нельзя")
+        }
+        XCTAssertEqual(fault, .doesNotMatchRunningTunnel)
+        XCTAssertEqual(timeline.count(.backendStop), 0, "живой туннель трогать нельзя")
+        XCTAssertEqual(starts, 0)
+        let snapshot = await reconciler.snapshot()
+        XCTAssertEqual(snapshot.desired, .adopted, "состояние осталось неопределённым")
+    }
+
+    func testClaimingWithTheRightProfileMakesTheStateDefiniteWithoutRestarting() async throws {
+        let runtime = SingBoxConfig.Runtime(cacheFilePath: Sample.configuration().backendCache)
+        vault.seed(try SingBoxConfig.render(spec: Sample.spec(name: "office"), runtime: runtime))
+        await backend.set(state: .running(pid: 777))
+        await attach()
+        await reconciler.adopt()
+
+        guard case .success = await reconciler.claim(Sample.spec(name: "office")) else {
+            return XCTFail("свой профиль обязан присвоиться")
+        }
+        XCTAssertEqual(timeline.count(.backendStop), 0)
+        XCTAssertEqual(starts, 0)
+        let snapshot = await reconciler.snapshot()
+        XCTAssertEqual(snapshot.desired.profileName, "office")
+        XCTAssertTrue(snapshot.phase.isUp)
+    }
+
     func testReapplyingADifferentProfileDoesRestartAnAdoptedTunnel() async throws {
         let runtime = SingBoxConfig.Runtime(cacheFilePath: Sample.configuration().backendCache)
         vault.seed(try SingBoxConfig.render(spec: Sample.spec(name: "office"), runtime: runtime))

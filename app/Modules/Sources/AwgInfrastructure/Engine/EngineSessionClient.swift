@@ -82,6 +82,15 @@ public actor EngineSessionClient: EngineSession {
         }
     }
 
+    @discardableResult
+    public func claim(_ spec: TunnelSpec) async throws(EngineError) -> EngineSnapshot {
+        let result = try await send(.claim(spec))
+        switch result {
+        case .accepted(let snapshot): return snapshot
+        case .failed(let fault):      throw .rejected(fault)
+        }
+    }
+
     public nonisolated func snapshots() -> AsyncStream<EngineSnapshot?> {
         AsyncStream { continuation in
             let id = UUID()
@@ -119,8 +128,16 @@ public actor EngineSessionClient: EngineSession {
     // MARK: - Отправка
 
     private func connectOrRetry() async {
-        do { try await ensureConnected() }
-        catch { scheduleReconnect() }
+        do {
+            try await ensureConnected()
+        } catch {
+            // Молчать нельзя. Раньше первая неудача уходила только в цикл
+            // переподключения, и подписчик, ни разу не получивший ничего, вечно
+            // показывал «подключаемся к движку»: правду — что движка нет вовсе —
+            // знала только вкладка настроек.
+            for continuation in subscribers.values { continuation.yield(nil) }
+            scheduleReconnect()
+        }
     }
 
     private func send(_ command: EngineProtocol.Command) async throws(EngineError) -> EngineProtocol.CommandResult {
@@ -312,9 +329,12 @@ public actor EngineSessionClient: EngineSession {
             return false
         }
         reconnector = nil
-        // Первым делом спрашиваем состояние: пока связи не было, оно могло измениться,
-        // а событие об этом до нас не дошло.
-        if let snapshot = try? await snapshot() { store(snapshot) }
+        // Первым делом спрашиваем состояние: пока связи не было, оно могло
+        // измениться, а событие об этом до нас не дошло. Результат раздаёт
+        // подписчикам сам разбор ответа (`handle`), поэтому здесь его не трогаем:
+        // повторная раздача давала подписчику один и тот же снимок дважды, а
+        // подписчик на каждое значение шлёт движку команду.
+        _ = try? await snapshot()
         return true
     }
 }

@@ -74,6 +74,16 @@ public enum DesiredSummary: Equatable, Sendable, Codable {
         case .down:         false
         }
     }
+
+    public var profileID: UUID? {
+        if case .up(let id, _) = self { return id }
+        return nil
+    }
+
+    public var profileName: String? {
+        if case .up(_, let name) = self { return name }
+        return nil
+    }
 }
 
 // MARK: - Фактическое
@@ -128,6 +138,11 @@ public enum EngineFault: Error, Equatable, Sendable, Codable {
     case protocolMismatch(engine: Int, client: Int)
     case malformedRequest(detail: String)
     case specRejected(SpecRejection)
+    /// `claim` при неподхваченном туннеле: присваивать нечего.
+    case nothingToClaim
+    /// `claim` со спекой, из которой работающий туннель собран не был. Ничего не
+    /// изменено — намеренно.
+    case doesNotMatchRunningTunnel
 
     // ── отказы времени выполнения ──
     case backendMissing(path: String)

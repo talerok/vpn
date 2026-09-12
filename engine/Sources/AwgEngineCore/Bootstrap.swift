@@ -70,6 +70,11 @@ public enum EngineBootstrap {
                     case .success(let snapshot): return .accepted(snapshot)
                     case .failure(let fault):    return .failed(fault)
                     }
+                case .claim(let spec):
+                    switch await reconciler.claim(spec) {
+                    case .success(let snapshot): return .accepted(snapshot)
+                    case .failure(let fault):    return .failed(fault)
+                    }
                 }
             }
         }

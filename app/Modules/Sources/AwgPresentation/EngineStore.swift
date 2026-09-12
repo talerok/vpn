@@ -34,7 +34,16 @@ public final class EngineStore: ObservableObject {
             for await value in stream {
                 guard let self else { return }
                 if let value {
-                    self.health = .running(value.engine)
+                    // «Есть обновление» не перебивается событием из потока.
+                    // Отставший, но совместимый по протоколу демон продолжает слать
+                    // события, и на первом же изменении фазы «Update available»
+                    // превращалось в «Running» — а выйти из этого состояния нельзя:
+                    // обновление делает только проверка при запуске, и она закрыта
+                    // флагом на весь процесс. Пользователь, отменивший запрос
+                    // пароля, оставался без подсказки навсегда.
+                    if case .outdated = self.health {} else {
+                        self.health = .running(value.engine)
+                    }
                 } else if case .running = self.health {
                     self.health = .unreachable(.unreachable(detail: "the connection was lost"))
                 }

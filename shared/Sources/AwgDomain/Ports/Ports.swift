@@ -30,6 +30,13 @@ public protocol EngineSession: Sendable {
     @discardableResult
     func setDesired(_ desired: DesiredTunnelState) async throws(EngineError) -> EngineSnapshot
 
+    /// Признать подхваченный туннель собранным из этой спеки — если это правда.
+    ///
+    /// При несовпадении не меняет ничего и бросает `.rejected(.doesNotMatchRunningTunnel)`.
+    /// Обычный заказ в этом месте снёс бы чужой работающий туннель.
+    @discardableResult
+    func claim(_ spec: TunnelSpec) async throws(EngineError) -> EngineSnapshot
+
     /// Поток снимков. Первым приходит текущий, дальше — каждое изменение.
     ///
     /// `nil` означает потерю связи: состояние туннеля с этого момента НЕИЗВЕСТНО.
