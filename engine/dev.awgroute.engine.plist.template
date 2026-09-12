@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>dev.awgroute.engine</string>
+    <string>{{DAEMON_LABEL}}</string>
 
     <key>ProgramArguments</key>
     <array>
-        <string>/Library/PrivilegedHelperTools/awgroute-engine</string>
+        <string>{{ENGINE_PATH}}</string>
     </array>
 
     <key>UserName</key>
@@ -34,7 +34,7 @@
             <key>SockFamily</key>
             <string>Unix</string>
             <key>SockPathName</key>
-            <string>/var/run/awgroute-engine.sock</string>
+            <string>{{SOCKET_PATH}}</string>
             <!-- 432 = 0o660 десятичной. plist integer не поддерживает octal. -->
             <key>SockPathMode</key>
             <integer>432</integer>
@@ -48,9 +48,14 @@
         </dict>
     </dict>
 
-    <!-- Установщик подставляет реальные значения {{OWNER_UID}} и {{OWNER_USER}} перед
-         копированием в /Library/LaunchDaemons/. Движок падает с exit 1 если эти
-         переменные отсутствуют или содержат недопустимые символы. -->
+    <!-- Установщик подставляет реальные значения перед копированием в
+         /Library/LaunchDaemons/. Ярлык и пути берутся из EngineProtocol.Names,
+         чтобы шаблон и код не разъезжались: иначе launchd создаст сокет не там,
+         где его ждут, и установка завершится «движок не запустился» при
+         фактически работающем демоне.
+
+         Движок завершается с кодом 1, если эти переменные отсутствуют или
+         содержат недопустимые символы. -->
     <key>EnvironmentVariables</key>
     <dict>
         <key>AWGROUTE_OWNER_UID</key>
@@ -59,9 +64,5 @@
         <string>{{OWNER_USER}}</string>
     </dict>
 
-    <!-- Stderr дублируется в stderr-файл (Logger.shared пишет туда же, плюс в /var/log/...).
-         StandardOutPath не указываем — у helper'а нет полезного stdout. -->
-    <key>StandardErrorPath</key>
-    <string>/var/log/awgroute-engine.stderr</string>
 </dict>
 </plist>

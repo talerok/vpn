@@ -1,0 +1,69 @@
+# Инварианты, которые обязаны быть покрыты проверками.
+#
+# Формат: пакет :: файл относительно пакета :: что заменить :: на что :: описание
+#
+# Разделитель — двойное двоеточие, потому что одиночная вертикальная черта
+# встречается в самом коде (побитовое «или» во флагах open).
+#
+# Скрипт scripts/mutate.sh по очереди применяет каждую замену и гоняет тесты
+# пакета. Тест-набор ОБЯЗАН упасть. Если он остаётся зелёным — инвариант не
+# проверяется ничем, и любые слова о покрытии про него неверны.
+
+# ── граница привилегий ──
+engine :: Sources/AwgEngineCore/Transport/SocketServer.swift :: credentials.cr_uid == ownerUID :: true :: проверка UID пира на сокете демона
+engine :: Sources/AwgEngineCore/Transport/Connection.swift :: inbound.count > EngineProtocol.maxMessageBytes :: false :: предел на размер входящего сообщения
+engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: info.st_nlink == 1 :: true :: отказ от файла с несколькими ссылками (повышение привилегий)
+engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: info.st_uid == ownerUID :: true :: отказ от чужого файла лога
+engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: common | O_NONBLOCK :: common :: неблокирующее открытие лога (зависание демона на канале)
+shared :: Sources/AwgConfig/RulesSanitizer.swift :: data.count <= maxBytes :: true :: предел на размер правил
+shared :: Sources/AwgConfig/RulesSanitizer.swift :: !allowedTopLevel.contains(key) :: false :: белый список ключей верхнего уровня
+shared :: Sources/AwgConfig/RulesSanitizer.swift :: forbiddenAnywhere.contains(key) :: false :: запрет ключей с путями на любой глубине
+shared :: Sources/AwgConfig/RulesSanitizer.swift :: depth <= maxDepth :: true :: предел вложенности
+
+shared :: Sources/AwgConfig/RulesSanitizer.swift :: for key in object.keys where !keys.contains(key) :: for key in [String]() ::  белые списки вложенных объектов (rule_set, dns.servers, tls)
+shared :: Sources/AwgConfig/RulesSanitizer.swift :: guard type == "remote" || type == "inline" :: guard true :: запрет rule_set типа local
+shared :: Sources/AwgConfig/RulesSanitizer.swift :: guard url.hasPrefix("https://") :: guard true :: запрет открытого http для rule_set
+engine :: Sources/AwgEngineCore/Transport/SocketServer.swift :: guard current < Self.maxConnections :: guard true :: предел на число соединений с демоном
+
+# ── целостность туннеля ──
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard !adopted, phase != .down :: guard phase != .down :: подхваченный туннель не снимается сверкой
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard recovered else { return } ::  :: реакция только на восстановление пути, а не на любое обновление
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard let retryAt else { return } ::  :: «повторов не будет» означает отсутствие повторов
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard retryAt <= now() else { return } ::  :: соблюдение паузы перед повтором
+
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard target == generation else :: guard true else :: результат активации не фиксируется под чужим поколением
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard suspended else { return false } :: if true { return false } :: прерывание активации при засыпании
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: adopted = (generation == 0) :: adopted = true :: подхват не затирает явную волю клиента
+
+# ── секреты и система ──
+engine :: Sources/AwgEngineCore/Adapters/EphemeralConfigVault.swift :: O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600 :: O_WRONLY | O_CREAT | O_TRUNC, 0o644 :: права на конфиг с приватным ключом
+engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: return await verify(serviceID: serviceID, servers: addresses, domains: domains) :: return true :: проверка записи scutil чтением обратно (код возврата всегда ноль)
+engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: servers.filter(Self.isValidAddress) :: servers :: проверка адресов перед подстановкой в DSL scutil
+engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: Self.isValidServiceID(value) :: !value.isEmpty :: проверка идентификатора сервиса
+
+shared :: Sources/AwgProtocol/EngineProtocol.swift :: e.dateEncodingStrategy = .iso8601 :: e.dateEncodingStrategy = .secondsSince1970 :: эталон формата провода
+
+# ── Известно НЕ покрытое ──
+#
+# Здесь то, что проверить нечем, а не то, до чего не дошли руки. Записано, чтобы
+# не путать одно с другим и чтобы «покрыто: N, не покрыто: 0» оставалось правдой
+# про перечисленные выше строки, а не про репозиторий целиком.
+#
+# EngineSessionClient: опознание соединения по поколению вместо номера
+#   дескриптора. Дефект проявлялся только в гонке между читателем закрытого
+#   соединения и новым подключением, получившим тот же номер. Детерминированно
+#   такую гонку снаружи не воспроизвести.
+#
+# ClashAPI: инвалидация URLSession. Утечка наблюдается только счётчиком живых
+#   сессий внутри Foundation, снаружи её не видно.
+#
+# Bootstrap: порядок «подхват до приёма команд». Проводка не является объектом
+#   и в тесте не собирается. Защита в самом реконсайлере покрыта отдельно
+#   (adopted = generation == 0).
+#
+# EngineInstaller: тексты root-скриптов и needsUpgrade на настоящем бандле.
+#   В тестовом процессе Bundle.main — это бандл тестов.
+
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: , failedGeneration == target { ::  { :: отказ сдерживает повторы только своего поколения
+engine :: Sources/AwgEngineCore/Transport/Connection.swift :: guard !closed, !readResumed else { return } :: _ = closed :: однократное возобновление источника чтения
+engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC :: O_RDONLY | O_CLOEXEC :: неблокирующее чтение лога без следования по ссылке
