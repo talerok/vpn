@@ -53,6 +53,8 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
         }
     }
 
+    func logLines() -> AsyncStream<[String]> { AsyncStream { $0.finish() } }
+
     func snapshots() -> AsyncStream<EngineSnapshot?> {
         AsyncStream { continuation in
             let id = UUID()

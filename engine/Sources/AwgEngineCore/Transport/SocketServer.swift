@@ -54,6 +54,7 @@ final class SocketServer: SnapshotSink, @unchecked Sendable {
     /// оставляет клиента с пустым экраном до ближайшего изменения, которого может
     /// не случиться часами.
     private var lastSnapshot: Data?
+    private var recentLog: [String] = []
 
     init(ownerUID: uid_t, log: Logging) {
         self.ownerUID = ownerUID
@@ -82,6 +83,24 @@ final class SocketServer: SnapshotSink, @unchecked Sendable {
     }
 
     // MARK: - SnapshotSink
+
+    /// Сколько последних строк журнала показать новому подписчику.
+    ///
+    /// Не «всю историю»: она уходит одним сообщением сразу после подключения, а
+    /// приложение поднимается ровно в тот момент, когда пользователь ждёт окно.
+    static let logReplayLines = 400
+
+    func publish(log lines: [String]) {
+        guard !lines.isEmpty, let line = encode(.log(lines)) else { return }
+        lock.lock()
+        recentLog.append(contentsOf: lines)
+        if recentLog.count > Self.logReplayLines {
+            recentLog.removeFirst(recentLog.count - Self.logReplayLines)
+        }
+        let targets = Array(connections.values)
+        lock.unlock()
+        for connection in targets { connection.send(line) }
+    }
 
     func publish(_ snapshot: EngineSnapshot) {
         guard let line = encode(.event(snapshot)) else { return }
@@ -140,6 +159,9 @@ final class SocketServer: SnapshotSink, @unchecked Sendable {
         lock.lock()
         connections[connection.id] = connection
         if let initial = lastSnapshot { connection.send(initial) }
+        // История журнала — сразу за состоянием: без неё панель логов пуста до
+        // первой новой строки, а её может не быть часами.
+        if !recentLog.isEmpty, let replay = encode(.log(recentLog)) { connection.send(replay) }
         lock.unlock()
         connection.resume()
     }

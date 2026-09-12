@@ -56,6 +56,10 @@ app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: self.claimedGenerati
 app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: else if self.isReachable() { .unavailable } :: else if true { .unavailable } :: «движка нет» отличается от «связь потеряна»
 app/Modules :: Sources/AwgPresentation/LogViewModel.swift :: guard let phase else { return } :: guard let phase = phase ?? .down as TunnelPhase? else { return } :: потеря связи не выдаётся за остановку туннеля
 engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard adoptRunningTunnelMatches(spec) else { :: if false { :: claim не трогает чужой работающий туннель
+engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: guard pendingLine.count <= 1024 * 1024 else { :: if false { :: предел на незавершённую строку из backend'а
+engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: if line.contains("FATAL") { lastFatal = line } :: if false { lastFatal = line } :: последняя строка FATAL запоминается на лету
+engine :: Sources/AwgEngineCore/Transport/SocketServer.swift :: if !recentLog.isEmpty, let replay = encode(.log(recentLog)) { connection.send(replay) } :: if false, let replay = encode(.log(recentLog)) { connection.send(replay) } :: повтор недавнего журнала новому подписчику
+engine :: Sources/AwgEngineCore/Transport/SocketServer.swift :: recentLog.removeFirst(recentLog.count - Self.logReplayLines) :: () :: предел на буфер повтора журнала
 
 # ── Известно НЕ покрытое ──
 #

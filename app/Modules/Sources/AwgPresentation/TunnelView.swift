@@ -244,12 +244,6 @@ public struct TunnelView: View {
                 .help("Copy all visible log lines")
 
                 Button {
-                    NSWorkspace.shared.open(logs.fileURL)
-                } label: { Label("Open file", systemImage: "arrow.up.right.square") }
-                .buttonStyle(.borderless)
-                .help("Open ~/Library/Logs/AwgRoute/amnezia-box.log")
-
-                Button {
                     logs.clear()
                 } label: { Label("Clear", systemImage: "xmark.circle") }
                 .buttonStyle(.borderless)

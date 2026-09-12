@@ -50,7 +50,7 @@ struct EngineConfiguration: Sendable {
             dnsBackup: EngineProtocol.Paths.dnsBackup,
             backendCache: EngineProtocol.Paths.backendCache,
             pidFile: EngineProtocol.Paths.pidFile,
-            backendLog: EngineProtocol.Paths.backendLog(home: ownerHome),
+            backendLog: EngineProtocol.Paths.backendLog,
             watchdogInterval: .seconds(3),
             terminationGrace: .seconds(5),
             startupSettle: .milliseconds(300),

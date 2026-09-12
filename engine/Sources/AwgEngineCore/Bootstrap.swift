@@ -26,6 +26,7 @@ public enum EngineBootstrap {
                  + "owner=\(owner.user)(\(owner.uid)) protocol=v\(EngineProtocol.version)")
 
         let runner = ProcessRunner()
+        let server = SocketServer(ownerUID: owner.uid, log: log)
         let reconciler = TunnelReconciler(
             config: configuration,
             backend: BackendProcess(binary: configuration.backendBinary,
@@ -34,13 +35,13 @@ public enum EngineBootstrap {
                                     ownerUID: configuration.ownerUID,
                                     terminationGrace: configuration.terminationGrace,
                                     runner: runner,
-                                    log: log),
+                                    log: log,
+                                    onLog: { [weak server] in server?.publish(log: $0) }),
             dns: SystemDNS(backupPath: configuration.dnsBackup, runner: runner, log: log),
             vault: EphemeralConfigVault(path: configuration.activeConfig),
             log: log
         )
 
-        let server = SocketServer(ownerUID: owner.uid, log: log)
         let listener: Int32
         do {
             listener = try SocketServer.activatedSocket()

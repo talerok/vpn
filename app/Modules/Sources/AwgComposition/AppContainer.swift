@@ -76,14 +76,11 @@ public final class AppContainer {
                                 validator: rulesValidator,
                                 catalog: BundledPresetCatalog())
 
-        // Панель логов сама решает, когда следить за файлом: пока туннель поднят,
-        // плюс пауза на предсмертный залп backend'а. Правило целиком внутри неё,
-        // здесь только связывание.
-        self.logs = LogViewModel(
-            source: FileLogSource(fileURL: paths.backendLog),
-            fileURL: paths.backendLog,
-            phaseUpdates: { [weak tunnel] in tunnel?.phaseUpdates() ?? .finished }
-        )
+        // Строки журнала приезжают от демона тем же соединением, что и состояние:
+        // печатает их процесс, которым владеет он.
+        self.logs = LogViewModel(lines: { [weak session] in
+            session?.logLines() ?? .finished
+        })
 
         self.telemetry = Telemetry(
             source: PublicAddressProbe(),

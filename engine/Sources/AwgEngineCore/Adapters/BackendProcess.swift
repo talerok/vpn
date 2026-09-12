@@ -13,6 +13,12 @@ actor BackendProcess: BackendRunning {
     private let binary: String
     private let pidFile: String
     private let logPath: String
+    /// Куда отдавать строки backend'а по мере их появления.
+    private let onLog: @Sendable ([String]) -> Void
+    private var lastFatal: String?
+    private var drain: Task<Void, Never>?
+    /// Незавершённый хвост последней строки между чтениями трубы.
+    private var pendingLine = Data()
     private let ownerUID: uid_t
     private let terminationGrace: Duration
     private let runner: CommandRunning
@@ -27,7 +33,8 @@ actor BackendProcess: BackendRunning {
          ownerUID: uid_t,
          terminationGrace: Duration,
          runner: CommandRunning,
-         log: Logging) {
+         log: Logging,
+         onLog: @escaping @Sendable ([String]) -> Void = { _ in }) {
         self.binary = binary
         self.pidFile = pidFile
         self.logPath = logPath
@@ -35,6 +42,7 @@ actor BackendProcess: BackendRunning {
         self.terminationGrace = terminationGrace
         self.runner = runner
         self.log = log
+        self.onLog = onLog
     }
 
     // MARK: - Состояние
@@ -96,47 +104,13 @@ actor BackendProcess: BackendRunning {
         return line.count > 300 ? String(line.prefix(300)) + "…" : line
     }
 
-    /// Последняя строка FATAL из лога backend'а.
+    /// Последняя строка FATAL, увиденная в выводе backend'а.
     ///
-    /// Открывается ровно с теми же предосторожностями, что и запись, и по той же
-    /// причине: путь лежит в домашнем каталоге пользователя. `FileHandle` по пути
-    /// шёл бы по симлинку и блокировался на именованном канале — а блокировка
-    /// здесь синхронная и внутри актора, то есть демон навсегда теряет управление
-    /// туннелем: ни остановить, ни спросить состояние.
-    func lastFatalLine() async -> String? {
-        let directory = (logPath as NSString).deletingLastPathComponent
-        let name = (logPath as NSString).lastPathComponent
-        guard let directoryFD = Self.openOwnerDirectory(directory, ownerUID: ownerUID, log: log) else {
-            return nil
-        }
-        defer { close(directoryFD) }
-
-        let fd = openat(directoryFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
-        defer { close(fd) }
-
-        var info = stat()
-        guard fstat(fd, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFREG,
-              info.st_nlink == 1,
-              info.st_uid == ownerUID else {
-            log.warn("refusing to read the backend log: not a plain file owned by the owner")
-            return nil
-        }
-
-        let size = UInt64(info.st_size)
-        let window = min(size, 64 * 1024)
-        guard window > 0 else { return nil }
-        lseek(fd, off_t(size - window), SEEK_SET)
-        var buffer = [UInt8](repeating: 0, count: Int(window))
-        let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
-        guard count > 0 else { return nil }
-        let text = String(decoding: buffer[0..<count], as: UTF8.self)
-        for line in text.split(separator: "\n").reversed() where line.contains("FATAL") {
-            return Self.explain(String(line))
-        }
-        return nil
-    }
+    /// Из памяти, а не из файла. Читать файл ради этого демон больше не может и не
+    /// должен: вывод приходит трубой, и всё, что backend напечатал, проходит через
+    /// нас. Чтение по пути раньше было второй дверью в тот же дом — по симлинку,
+    /// блокирующе, с зависанием актора на именованном канале.
+    func lastFatalLine() async -> String? { lastFatal }
 
     // MARK: - Запуск и остановка
 
@@ -159,19 +133,30 @@ actor BackendProcess: BackendRunning {
         }
 
         rotateLogIfNeeded()
-        let logFD = openLogFile()
-        defer { if let logFD { close(logFD) } }
+        // Вывод backend'а идёт НАМ, а не в файл напрямую. Демон — единственный, кто
+        // видит эти строки: он их и записывает, и рассылает подписчикам, и помнит
+        // последнюю FATAL. Приложению больше нечего тайлить, а root — нечего
+        // открывать по чужому пути.
+        var pipeFDs: [Int32] = [-1, -1]
+        guard pipe(&pipeFDs) == 0 else {
+            throw .backendSpawnFailed(code: errno, detail: String(cString: strerror(errno)))
+        }
+        let readEnd = pipeFDs[0], writeEnd = pipeFDs[1]
+        defer { close(writeEnd) }
 
         let pid: Int32
         do {
-            pid = try spawnDetached(arguments: [binary, "run", "-c", configPath], logFD: logFD)
+            pid = try spawnDetached(arguments: [binary, "run", "-c", configPath], logFD: writeEnd)
         } catch let failure as SpawnFailure {
+            close(readEnd)
             throw .backendSpawnFailed(code: failure.code,
                                       detail: String(cString: strerror(failure.code)))
         } catch {
+            close(readEnd)
             throw .engineInternal(detail: "\(error)")
         }
 
+        startDraining(readEnd)
         currentPID = pid
         lastExitStatus = nil
         try? "\(pid)".write(toFile: pidFile, atomically: true, encoding: .utf8)
@@ -275,179 +260,55 @@ actor BackendProcess: BackendRunning {
         log.info("rotated the backend log at \(size) bytes")
     }
 
-    /// Открывает лог backend'а и возвращает fd, готовый стать его stdout.
+    /// Слив вывода backend'а: читаем трубу, режем на строки, пишем в файл,
+    /// раздаём подписчикам, запоминаем последнюю FATAL.
     ///
-    /// Путь ведёт в домашний каталог пользователя, а мы root. Здесь была дыра, и
-    /// стоит объяснить её целиком, потому что защита выглядит достаточной, но ею
-    /// не является.
-    ///
-    /// `O_NOFOLLOW` отсекает симлинки — и только их. Жёсткая ссылка симлинком не
-    /// является: macOS позволяет непривилегированному пользователю создать жёсткую
-    /// ссылку на чужой root-файл на том же томе. Пользователь клал такую ссылку на
-    /// место своего лога, просил поднять туннель, и `fchown(fd, ownerUID, ...)`
-    /// отдавал ему во владение, например, plist самого демона — то есть выполнение
-    /// кода от root. Заодно в этот файл лился stdout backend'а.
-    ///
-    /// Поэтому правило теперь простое: **владельца меняем только у файла, который
-    /// создали сами**. Существующий файл принимается, лишь если он обычный, у него
-    /// ровно одна ссылка и он уже принадлежит владельцу.
-    ///
-    /// Каталог открывается отдельно и один раз, а файл — `openat` относительно него:
-    /// так между проверкой каталога и открытием файла нельзя подменить путь.
-    private func openLogFile() -> Int32? {
-        let directory = (logPath as NSString).deletingLastPathComponent
-        let name = (logPath as NSString).lastPathComponent
-        guard let directoryFD = Self.openOwnerDirectory(directory, ownerUID: ownerUID, log: log) else {
-            return nil
+    /// Файл лежит в каталоге, принадлежащем root целиком (0700), поэтому открытие
+    /// здесь обычное. Вся прежняя оборона — проверка каждого компонента пути,
+    /// `O_NOFOLLOW`, счёт жёстких ссылок, сверка владельца, неблокирующее открытие
+    /// против именованного канала — существовала ровно потому, что путь задавал
+    /// пользователь. Он больше его не задаёт.
+    private func startDraining(_ readEnd: Int32) {
+        drain?.cancel()
+        pendingLine.removeAll()
+        let path = logPath
+        let sink = onLog
+        drain = Task.detached(priority: .utility) { [weak self] in
+            let file = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            defer {
+                if file >= 0 { close(file) }
+                close(readEnd)
+            }
+            var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+            while !Task.isCancelled {
+                let n = buffer.withUnsafeMutableBytes { read(readEnd, $0.baseAddress, $0.count) }
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { break }
+                if file >= 0 { _ = buffer.withUnsafeBytes { write(file, $0.baseAddress, n) } }
+                let lines = await self?.split(Data(buffer[0..<n])) ?? []
+                if !lines.isEmpty { sink(lines) }
+            }
         }
-        defer { close(directoryFD) }
-        return Self.openOwnedLog(name: name, in: directoryFD, ownerUID: ownerUID, log: log)
     }
 
-    /// Каталог лога: путь проходится по одному компоненту, каждый проверяется по
-    /// дескриптору, и только последний может быть создан.
-    ///
-    /// Открытия целиком по пути недостаточно, и это не теория. `O_NOFOLLOW`
-    /// проверяет ровно последний компонент — промежуточные ядро разворачивает
-    /// молча, а промежуточные здесь пользовательские: `~/Library/Logs`
-    /// принадлежит пользователю. Заменив его симлинком на `/Library/LaunchDaemons`,
-    /// пользователь получал `ENOENT` на открытии, следом наш `mkdir` создавал
-    /// каталог ВНУТРИ root-only дерева, а `fchown` отдавал этот каталог ему.
-    ///
-    /// Поэтому: `openat` на каждый компонент с `O_NOFOLLOW`, владелец каждого —
-    /// root или владелец, и `mkdirat` относительно проверенного родителя.
-    ///
-    /// Единственное послабление — симлинк, принадлежащий root: создать такой в
-    /// root-овом каталоге может только root, и без него не открыть даже `/tmp`
-    /// (на macOS это ссылка на `/private/tmp`).
-    static func openOwnerDirectory(_ path: String, ownerUID: uid_t, log: Logging) -> Int32? {
-        let components = path.split(separator: "/").map(String.init)
-        guard path.hasPrefix("/"), !components.isEmpty else {
-            log.warn("refusing a relative log directory: \(path)")
-            return nil
+    /// Нарезка на строки с сохранением незавершённого хвоста между чтениями.
+    func split(_ chunk: Data) -> [String] {
+        pendingLine.append(chunk)
+        guard pendingLine.count <= 1024 * 1024 else {
+            // Backend, печатающий строку без перевода, не должен съесть память
+            // демона: демон единолично владеет туннелем.
+            pendingLine.removeAll()
+            return []
         }
-
-        var parent = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard parent >= 0 else { return nil }
-
-        for (index, component) in components.enumerated() {
-            guard component != "." && component != ".." else {
-                log.warn("refusing a log directory with a relative component: \(path)")
-                close(parent)
-                return nil
-            }
-            let isLast = index == components.count - 1
-            var next = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-
-            if next < 0 {
-                // Разбираемся по типу файла, а не по коду ошибки: на симлинк
-                // `O_DIRECTORY|O_NOFOLLOW` отвечает ENOTDIR, а не ELOOP —
-                // снято запуском на macOS 25.4, 2026-09-12.
-                var entry = stat()
-                if fstatat(parent, component, &entry, AT_SYMLINK_NOFOLLOW) == 0 {
-                    guard (entry.st_mode & S_IFMT) == S_IFLNK, entry.st_uid == 0 else {
-                        log.warn("refusing to walk \(component) of the log directory")
-                        close(parent)
-                        return nil
-                    }
-                    // Симлинк, положенный root'ом: в root-овом каталоге больше
-                    // некому. Без этого не открыть даже `/tmp` — на macOS это
-                    // ссылка на `/private/tmp`.
-                    next = openat(parent, component, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-                } else if errno == ENOENT, isLast {
-                    // Создаём только последний компонент и только относительно уже
-                    // проверенного родителя: между `mkdir` по пути и открытием путь
-                    // подменяется, относительно дескриптора — нет.
-                    guard mkdirat(parent, component, 0o700) == 0 || errno == EEXIST else {
-                        log.warn("cannot create the log directory \(path): \(String(cString: strerror(errno)))")
-                        close(parent)
-                        return nil
-                    }
-                    next = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                    if next >= 0 { fchown(next, ownerUID, 20) }
-                }
-            }
-
-            close(parent)
-            guard next >= 0 else {
-                log.warn("cannot open \(component) of the log directory safely (errno=\(errno))")
-                return nil
-            }
-
-            var info = stat()
-            guard fstat(next, &info) == 0,
-                  (info.st_mode & S_IFMT) == S_IFDIR,
-                  info.st_uid == 0 || info.st_uid == ownerUID else {
-                log.warn("refusing a log directory component owned by a third party: \(component)")
-                close(next)
-                return nil
-            }
-            parent = next
+        var lines: [String] = []
+        while let newline = pendingLine.firstIndex(of: UInt8(ascii: "\n")) {
+            let line = String(decoding: pendingLine[pendingLine.startIndex..<newline], as: UTF8.self)
+            pendingLine.removeSubrange(pendingLine.startIndex...newline)
+            guard !line.isEmpty else { continue }
+            if line.contains("FATAL") { lastFatal = line }
+            lines.append(line)
         }
-        return parent
-    }
-
-    /// Файл лога внутри уже проверенного каталога.
-    ///
-    /// Сначала пробуем создать с `O_EXCL`: удача означает, что файл наш, ссылка
-    /// ровно одна и владельца можно назначать безопасно. Если файл уже есть —
-    /// открываем и принимаем, только когда он обычный, единственный по ссылкам и
-    /// уже принадлежит владельцу. Ни при каких условиях не меняем владельца у
-    /// файла, который создали не мы.
-    static func openOwnedLog(name: String, in directoryFD: Int32,
-                             ownerUID: uid_t, log: Logging) -> Int32? {
-        let common = O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC
-        let created = openat(directoryFD, name, common | O_CREAT | O_EXCL, 0o600)
-        if created >= 0 {
-            fchown(created, ownerUID, 20)
-            fchmod(created, 0o600)
-            return created
-        }
-        guard errno == EEXIST else {
-            log.warn("cannot create the backend log (errno=\(errno)); output goes to /dev/null")
-            return nil
-        }
-
-        // O_NONBLOCK обязателен, и это не про производительность.
-        //
-        // Открытие именованного канала на запись БЛОКИРУЕТСЯ, пока не появится
-        // читатель. Путь пользовательский: достаточно `mkfifo` на месте лога, и
-        // демон встаёт внутри активации целиком — вместе с актором, то есть
-        // перестаёт отвечать вообще на всё, включая команду «выключить туннель».
-        // С O_NONBLOCK такой канал даёт ENXIO сразу.
-        let existing = openat(directoryFD, name, common | O_NONBLOCK)
-        guard existing >= 0 else {
-            // ELOOP — на месте лога симлинк, ENXIO — канал без читателя.
-            log.warn("cannot open the backend log safely (errno=\(errno)); output goes to /dev/null")
-            return nil
-        }
-        var info = stat()
-        guard fstat(existing, &info) == 0 else {
-            close(existing)
-            return nil
-        }
-        guard (info.st_mode & S_IFMT) == S_IFREG else {
-            log.warn("the backend log is not a regular file, refusing")
-            close(existing)
-            return nil
-        }
-        guard info.st_nlink == 1 else {
-            // Жёсткая ссылка. Симлинком она не является, поэтому O_NOFOLLOW её
-            // пропускает, — и именно так root-файл подставлялся под fchown.
-            log.error("the backend log has \(info.st_nlink) links — refusing to touch it")
-            close(existing)
-            return nil
-        }
-        guard info.st_uid == ownerUID else {
-            log.error("the backend log belongs to uid \(info.st_uid), not to the owner — refusing")
-            close(existing)
-            return nil
-        }
-        // Убедились, что это обычный файл: неблокирующий режим больше не нужен и
-        // backend'у не нужен подавно.
-        let flags = fcntl(existing, F_GETFL)
-        if flags >= 0 { _ = fcntl(existing, F_SETFL, flags & ~O_NONBLOCK) }
-        return existing
+        return lines
     }
 
     private struct SpawnFailure: Error { let code: Int32 }

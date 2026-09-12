@@ -84,16 +84,23 @@ public enum EngineProtocol {
         /// root, оставляя в домашнем каталоге пользователя файлы, которые он потом
         /// не мог удалить.
         public static let backendCache = stateDir + "/backend-cache.db"
+        /// Лог backend'а. В root-only каталоге, а не в домашнем каталоге
+        /// пользователя.
+        ///
+        /// Раньше он лежал в `~/Library/Logs`, и root открывал его по пути,
+        /// заданному пользователем. Это была не одна дыра, а порода: жёсткая ссылка
+        /// на чужой root-файл (O_NOFOLLOW её пропускает), именованный канал
+        /// (открытие на запись блокируется и вешает демон), симлинк в промежуточном
+        /// компоненте пути (O_NOFOLLOW проверяет только последний). Каждая
+        /// затыкалась отдельно, и следующая была делом времени. Здесь путь целиком
+        /// принадлежит root, и подставить в него нечего.
+        public static let backendLog = stateDir + "/backend.log"
         public static let log = "/var/log/awgroute-engine.log"
         public static let pidFile = "/var/run/awgroute-engine-backend.pid"
 
         /// Лог backend'а остаётся в домашнем каталоге владельца: его читает
         /// приложение без прав root.
-        public static let backendLogSubpath = "Library/Logs/AwgRoute"
-        public static let backendLogName = "amnezia-box.log"
-        public static func backendLog(home: String) -> String {
-            "\(home)/\(backendLogSubpath)/\(backendLogName)"
-        }
+
     }
 
     /// Переменные окружения, через которые установщик сообщает движку владельца.
@@ -141,6 +148,14 @@ public enum EngineProtocol {
     public enum ServerMessage: Equatable, Sendable, Codable {
         case reply(id: UUID, result: CommandResult)
         case event(EngineSnapshot)
+        /// Строки, которые напечатал backend.
+        ///
+        /// Едут тем же соединением, что и состояние. Раньше приложение читало файл
+        /// журнала само, и это тянуло за собой слежение за инодом, обработку
+        /// усечения, ротацию с двух сторон и потерю стартовых строк после неё.
+        /// Здесь порождающий процесс — демон, и он единственный, кому эти строки
+        /// вообще видны.
+        case log([String])
     }
 
     public enum CommandResult: Equatable, Sendable, Codable {

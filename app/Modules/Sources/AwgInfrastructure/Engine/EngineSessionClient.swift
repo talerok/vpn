@@ -39,6 +39,7 @@ public actor EngineSessionClient: EngineSession {
     /// Ожидающие ответа команды: по одному соединению идут и ответы, и события.
     private var pending: [UUID: CheckedContinuation<Result<EngineProtocol.CommandResult, EngineError>, Never>] = [:]
     private var subscribers: [UUID: AsyncStream<EngineSnapshot?>.Continuation] = [:]
+    private var logSubscribers: [UUID: AsyncStream<[String]>.Continuation] = [:]
     /// Подписчики, отписавшиеся раньше, чем успели зарегистрироваться.
     ///
     /// Регистрация и отписка идут двумя независимыми задачами, и порядок между
@@ -89,6 +90,24 @@ public actor EngineSessionClient: EngineSession {
         case .accepted(let snapshot): return snapshot
         case .failed(let fault):      throw .rejected(fault)
         }
+    }
+
+    public nonisolated func logLines() -> AsyncStream<[String]> {
+        AsyncStream { continuation in
+            let id = UUID()
+            Task { await self.subscribeLog(id: id, continuation: continuation) }
+            continuation.onTermination = { _ in
+                Task { await self.unsubscribeLog(id: id) }
+            }
+        }
+    }
+
+    private func subscribeLog(id: UUID, continuation: AsyncStream<[String]>.Continuation) {
+        logSubscribers[id] = continuation
+    }
+
+    private func unsubscribeLog(id: UUID) {
+        logSubscribers.removeValue(forKey: id)
     }
 
     public nonisolated func snapshots() -> AsyncStream<EngineSnapshot?> {
@@ -262,6 +281,8 @@ public actor EngineSessionClient: EngineSession {
             pending.removeValue(forKey: id)?.resume(returning: .success(result))
         case .event(let snapshot):
             store(snapshot)
+        case .log(let lines):
+            for continuation in logSubscribers.values { continuation.yield(lines) }
         }
     }
 

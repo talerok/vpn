@@ -12,9 +12,6 @@ public struct AppPaths: Sendable {
 
     /// `~/Library/Application Support/AwgRoute/`
     public let appSupport: URL
-    /// `~/Library/Logs/AwgRoute/`
-    public let logsDir: URL
-
     public init() {
         let support = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -22,12 +19,6 @@ public struct AppPaths: Sendable {
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         self.appSupport = support
 
-        // Путь считается ровно так же, как его считает движок, и из той же
-        // константы: он пишет лог в домашний каталог владельца, а читает приложение.
-        let logs = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(EngineProtocol.Paths.backendLogSubpath, isDirectory: true)
-        try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
-        self.logsDir = logs
     }
 
     /// Каталог прошлых версий: `~/Library/Caches/AwgRoute/`.
@@ -47,5 +38,4 @@ public struct AppPaths: Sendable {
     public var rulesFile: URL { appSupport.appendingPathComponent("rules.json") }
     /// Лог backend'а: движок пишет его в домашний каталог владельца именно затем,
     /// чтобы приложение читало без прав root.
-    public var backendLog: URL { logsDir.appendingPathComponent(EngineProtocol.Paths.backendLogName) }
 }

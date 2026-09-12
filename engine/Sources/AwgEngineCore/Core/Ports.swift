@@ -105,4 +105,6 @@ enum PowerEvent: Sendable {
 /// туннеля, — один не читающий подписчик останавливал весь демон.
 protocol SnapshotSink: Sendable {
     func publish(_ snapshot: EngineSnapshot)
+    /// Строки, напечатанные backend'ом.
+    func publish(log lines: [String])
 }

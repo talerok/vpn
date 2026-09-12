@@ -110,6 +110,36 @@ final class SocketServerTests: XCTestCase {
         }
     }
 
+    func testANewConnectionGetsTheRecentLogWithoutAsking() throws {
+        // Панель логов открывают, когда что-то пошло не так, — то есть после
+        // события, а не до него. Без повтора недавних строк она пуста до следующей,
+        // а её может не быть часами.
+        startServer { _ in .accepted(Sample.snapshot()) }
+        server.publish(Sample.snapshot())
+        server.publish(log: ["INFO started", "FATAL bind: address already in use"])
+
+        let client = try Client(path: path)
+        _ = try client.receive()   // начальный снимок
+        guard case .log(let lines) = try client.receive() else {
+            return XCTFail("новому соединению журнал должен приходить сам")
+        }
+        XCTAssertEqual(lines, ["INFO started", "FATAL bind: address already in use"])
+    }
+
+    func testTheReplayBufferDoesNotGrowWithoutBound() throws {
+        // Демон живёт неделями, backend на активном трафике печатает непрерывно.
+        startServer { _ in .accepted(Sample.snapshot()) }
+        server.publish(log: (0..<(SocketServer.logReplayLines * 3)).map { "line \($0)" })
+
+        let client = try Client(path: path)
+        guard case .log(let lines) = try client.receive() else {
+            return XCTFail("ожидался журнал")
+        }
+        XCTAssertEqual(lines.count, SocketServer.logReplayLines)
+        XCTAssertEqual(lines.last, "line \(SocketServer.logReplayLines * 3 - 1)",
+                       "выбрасывать надо старое, а не новое")
+    }
+
     // MARK: - Граница
 
     func testConnectionFromAnotherUserIsRejected() throws {

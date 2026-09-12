@@ -215,6 +215,8 @@ final class RecordingSink: SnapshotSink, @unchecked Sendable {
     private var received: [EngineSnapshot] = []
     private var waiters: [Waiter] = []
 
+    func publish(log lines: [String]) {}
+
     func publish(_ snapshot: EngineSnapshot) {
         let matched: [Waiter] = lock.withLock {
             received.append(snapshot)
