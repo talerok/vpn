@@ -1,82 +1,30 @@
 import Foundation
 import AwgDomain
-import Security
 
-/// Тонкий клиент к Clash API, который выставляет amnezia-box на 127.0.0.1:9090.
-public final class ClashAPI: TelemetrySource, @unchecked Sendable {
-    public static let localhost = URL(string: "http://127.0.0.1:9090")!
-    public let base: URL
+/// Клиент управляющего API, которое выставляет amnezia-box.
+///
+/// Адрес и секрет приходят параметром: их знает тот, кто собрал конфиг, то есть
+/// движок, и он же сообщает их в снимке состояния. Раньше секрет заранее генерировало
+/// приложение и держало в общем объекте — при неудачном применении конфига оно
+/// оставалось с секретом, которого backend никогда не видел, и телеметрия молча
+/// умирала до следующего переподключения.
+public struct ClashAPI: TelemetrySource {
 
-    public init(base: URL = ClashAPI.localhost, secrets: ClashSecretProvider) {
-        self.base = base
-        self.secrets = secrets
+    private let reconnectDelay: Duration
+
+    public init(reconnectDelay: Duration = .seconds(2)) {
+        self.reconnectDelay = reconnectDelay
     }
 
-    /// Секрет текущего подключения: его выдал сценарий подключения при генерации
-    /// конфига, здесь он только предъявляется.
-    private let secrets: ClashSecretProvider
-
-    private func authorized(_ request: inout URLRequest) {
-        if let s = secrets.current {
-            request.setValue("Bearer \(s)", forHTTPHeaderField: "Authorization")
-        }
-    }
-
-    /// AsyncStream `(up, down)` в байтах/сек. Под капотом — WebSocket к `/traffic`.
-    /// При отвалах — авто-реконнект каждые 2 сек.
-    public func trafficStream() -> AsyncStream<(up: UInt64, down: UInt64)> {
-        AsyncStream { cont in
+    public func traffic(endpoint: TelemetryEndpoint) -> AsyncStream<TrafficSample> {
+        AsyncStream { continuation in
+            let delay = reconnectDelay
             let task = Task {
                 while !Task.isCancelled {
-                    await self.runTrafficWS { up, down in
-                        cont.yield((up, down))
-                    }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    await Self.streamTraffic(endpoint: endpoint) { continuation.yield($0) }
+                    guard !Task.isCancelled else { break }
+                    try? await Task.sleep(for: delay)
                 }
-            }
-            cont.onTermination = { _ in task.cancel() }
-        }
-    }
-
-    private func runTrafficWS(yield: @escaping (UInt64, UInt64) -> Void) async {
-        var comps = URLComponents(url: base.appendingPathComponent("traffic"), resolvingAgainstBaseURL: false)!
-        comps.scheme = "ws"
-        guard let url = comps.url else { return }
-        let session = URLSession(configuration: .ephemeral)
-        var request = URLRequest(url: url)
-        authorized(&request)
-        let task = session.webSocketTask(with: request)
-        task.resume()
-        defer { task.cancel(with: .goingAway, reason: nil) }
-        while !Task.isCancelled {
-            do {
-                let msg = try await task.receive()
-                let str: String
-                switch msg {
-                case .string(let s): str = s
-                case .data(let d):   str = String(data: d, encoding: .utf8) ?? ""
-                @unknown default:    continue
-                }
-                if let data = str.data(using: .utf8),
-                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let up = (obj["up"] as? NSNumber)?.uint64Value,
-                   let down = (obj["down"] as? NSNumber)?.uint64Value
-                {
-                    yield(up, down)
-                }
-            } catch {
-                return    // вернёмся — выше будет авто-реконнект
-            }
-        }
-    }
-
-    // MARK: - TelemetrySource
-
-    public func traffic() -> AsyncStream<TrafficSample> {
-        let raw = trafficStream()
-        return AsyncStream { continuation in
-            let task = Task {
-                for await pair in raw { continuation.yield(TrafficSample(up: pair.up, down: pair.down)) }
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -85,18 +33,59 @@ public final class ClashAPI: TelemetrySource, @unchecked Sendable {
 
     /// Внешний IP — признак того, что трафик действительно идёт через туннель.
     public func externalIP() async -> String? {
-        for url in ["https://api.ipify.org", "https://ifconfig.me/ip"] {
-            guard let u = URL(string: url) else { continue }
-            var req = URLRequest(url: u)
-            req.timeoutInterval = 10
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            guard let (data, _) = try? await URLSession.shared.data(for: req),
-                  let ip = String(data: data, encoding: .utf8)?
+        for source in ["https://api.ipify.org", "https://ifconfig.me/ip"] {
+            guard let url = URL(string: source) else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 10
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            guard let (data, _) = try? await URLSession.shared.data(for: request),
+                  let text = String(data: data, encoding: .utf8)?
                       .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !ip.isEmpty, ip.count <= 45,
-                  ip.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == ":" }) else { continue }
-            return ip
+                  !text.isEmpty, text.count <= 45,
+                  text.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == ":" })
+            else { continue }
+            return text
         }
         return nil
+    }
+
+    // MARK: - Private
+
+    private static func streamTraffic(endpoint: TelemetryEndpoint,
+                                      yield: @Sendable @escaping (TrafficSample) -> Void) async {
+        guard var components = URLComponents(string: "http://\(endpoint.address)") else { return }
+        components.scheme = "ws"
+        components.path = "/traffic"
+        guard let url = components.url else { return }
+
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(endpoint.secret)", forHTTPHeaderField: "Authorization")
+
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.webSocketTask(with: request)
+        task.resume()
+        defer {
+            task.cancel(with: .goingAway, reason: nil)
+            // Без инвалидации сессия держит свою очередь и пул соединений. Цикл
+            // переподключения создаёт её каждые две секунды: при недоступном
+            // управляющем API это тридцать утёкших сессий в минуту.
+            session.invalidateAndCancel()
+        }
+
+        while !Task.isCancelled {
+            guard let message = try? await task.receive() else { return }
+            let text: String
+            switch message {
+            case .string(let value): text = value
+            case .data(let data):    text = String(decoding: data, as: UTF8.self)
+            @unknown default:        continue
+            }
+            guard let data = text.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let up = (object["up"] as? NSNumber)?.uint64Value,
+                  let down = (object["down"] as? NSNumber)?.uint64Value
+            else { continue }
+            yield(TrafficSample(up: up, down: down))
+        }
     }
 }

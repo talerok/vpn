@@ -114,6 +114,46 @@ final class BackendLogSafetyTests: XCTestCase {
         XCTAssertNil(openLog())
     }
 
+    func testRefusesAPipeThatOpensSuccessfullyBecauseSomeoneIsReadingIt() throws {
+        // Предыдущая проверка отсекает канал раньше — на ENXIO от O_NONBLOCK, —
+        // и поэтому НЕ доказывает проверку типа файла: с удалённым `S_IFREG` она
+        // остаётся зелёной. Читатель на другом конце снимает ENXIO, и открытие
+        // проходит: тогда единственное, что стоит между stdout backend'а и чужой
+        // трубой, — сверка типа.
+        let path = directory + "/amnezia-box.log"
+        XCTAssertEqual(mkfifo(path, 0o600), 0)
+        let reader = open(path, O_RDONLY | O_NONBLOCK)
+        XCTAssertGreaterThanOrEqual(reader, 0)
+        defer { close(reader) }
+
+        XCTAssertNil(openLog(), "канал с читателем открывается — отсечь его может только тип")
+    }
+
+    func testRefusesADirectoryReachedThroughASymlinkedParent() throws {
+        // `O_NOFOLLOW` проверяет только ПОСЛЕДНИЙ компонент пути; промежуточные
+        // ядро разворачивает молча. А промежуточные здесь пользовательские:
+        // подменив `~/Library/Logs` ссылкой на root-only дерево, пользователь
+        // получал `mkdir` каталога внутри него и `fchown` этого каталога себе.
+        let parent = directory + "/parent"
+        try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+        XCTAssertEqual(symlink(parent, directory + "/link"), 0)
+
+        XCTAssertNil(BackendProcess.openOwnerDirectory(directory + "/link/AwgRoute",
+                                                       ownerUID: getuid(), log: SilentLogger()))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: parent + "/AwgRoute"),
+                       "за подставленной ссылкой не должно появиться ничего")
+    }
+
+    func testCreatesTheDirectoryWhenTheWholePathIsHonest() throws {
+        let path = directory + "/AwgRoute"
+        let fd = try XCTUnwrap(BackendProcess.openOwnerDirectory(path, ownerUID: getuid(),
+                                                                 log: SilentLogger()))
+        defer { close(fd) }
+        var info = stat()
+        XCTAssertEqual(fstat(fd, &info), 0)
+        XCTAssertEqual(info.st_mode & 0o777, 0o700)
+    }
+
     func testReadingTheLastFatalLineDoesNotBlockOnAPipe() async throws {
         // Вторая дверь в тот же дом. Открытие на запись защищено, а чтение шло
         // через `FileHandle(forReadingFrom:)`: по пути, по симлинку, блокирующе.

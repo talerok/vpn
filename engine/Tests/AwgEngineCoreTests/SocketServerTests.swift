@@ -166,41 +166,35 @@ final class SocketServerTests: XCTestCase {
         XCTAssertEqual(accepted.count, SocketServer.maxConnections)
     }
 
-    func testClientsThatHangUpImmediatelyDoNotBringTheDaemonDown() throws {
-        // Сервер шлёт начальный снимок ещё до `resume`. Если клиент оборвал
-        // соединение, запись падает с EPIPE, `closeNow` сам возобновляет и
-        // отменяет источник — и следом приходил `resume` на уже возобновлённый.
-        // Повторный `resume` без парного `suspend` — не ошибка, а SIGTRAP: любой
-        // процесс владельца ронял root-демон коротким штормом соединений.
-        startServer { _ in .accepted(Sample.snapshot()) }
-        // Начальный снимок нужен: без него серверу нечего писать сразу после
-        // приёма, и окно между провалившейся записью и `resume` не открывается.
-        server.publish(Sample.snapshot())
+    func testAConnectionThatDiesBeforeResumeDoesNotBringTheDaemonDown() throws {
+        // Повторный `resume` источника — не ошибка, а SIGTRAP.
+        //
+        // Сервер отправляет начальный снимок сразу после приёма и только потом
+        // возобновляет чтение. Если клиент к этому моменту отвалился, запись
+        // падает с EPIPE, `closeNow` сам возобновляет и отменяет источник — и
+        // следом приходил `resume` на уже возобновлённый. Любой процесс владельца
+        // ронял root-демон штормом коротких соединений.
+        //
+        // Через настоящий accept-цикл это воспроизводится вероятностно: короткая
+        // запись в сокет с закрытым пиром обычно успевает уйти в буфер. Поэтому
+        // соединение собирается напрямую на `socketpair` с закрытым концом —
+        // тогда EPIPE гарантирован, а очередь соединения последовательна, и
+        // порядок «send, затем resume» воспроизводится дословно.
+        var pair: [Int32] = [-1, -1]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
 
-        for _ in 0..<200 {
-            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-            guard fd >= 0 else { continue }
-            var address = sockaddr_un()
-            address.sun_family = sa_family_t(AF_UNIX)
-            let bytes = Array(path.utf8)
-            withUnsafeMutablePointer(to: &address.sun_path) { tuple in
-                tuple.withMemoryRebound(to: CChar.self, capacity: bytes.count + 1) { destination in
-                    for (i, byte) in bytes.enumerated() { destination[i] = CChar(bitPattern: byte) }
-                    destination[bytes.count] = 0
-                }
-            }
-            _ = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
-            }
-            close(fd)
-        }
+        // Соединение создаём до ухода клиента: `SO_NOSIGPIPE`, выставленный на
+        // сокет, у которого пира уже нет, не действует — снято запуском
+        // 2026-09-12. В жизни порядок именно такой: сперва подключились.
+        let connection = Connection(fd: pair[0], log: SilentLogger())
+        close(pair[1])
+        let closed = expectation(description: "соединение закрылось само")
+        connection.onClose = { _ in closed.fulfill() }
 
-        // Демон пережил шторм и по-прежнему отвечает.
-        Thread.sleep(forTimeInterval: 0.3)
-        let survivor = try Client(path: path)
-        XCTAssertNoThrow(try survivor.exchange(.init(command: .query)))
+        connection.send(Data("{\"protocolVersion\":4}\n".utf8))
+        connection.resume()
+
+        wait(for: [closed], timeout: 2)
     }
 
     // MARK: - Помощники

@@ -3,76 +3,86 @@ import AwgDomain
 
 /// Редактируемые правила роутинга.
 ///
-/// Содержимое — секция `route` конфига backend'а плюс необязательная `dns`.
-/// Валидация считается один раз на изменение текста, а не на каждый рендер SwiftUI.
+/// Раньше здесь лежал текст — сырой JSON sing-box, — и стор умел его форматировать,
+/// разбирать и показывать ошибки разбора. Теперь правила это значение: разбирать
+/// нечего, форматировать нечего, а неправильными они бывают только по существу
+/// (ссылка на несуществующий набор, адрес не по https).
+///
+/// Проверяет ровно тот код, который применит движок: расхождение «редактор принял,
+/// движок отверг» было бы худшим из вариантов — сохранилось, но не работает.
 @MainActor
 public final class RulesStore: ObservableObject {
 
-    @Published public var text: String {
-        didSet { validation = renderer.validate(rules: RoutingRules(text: text)) }
+    @Published public var rules: RoutingRules {
+        didSet { validation = validator.validate(rules) }
     }
     @Published public private(set) var validation: RulesValidation
+    /// Что потерялось при переводе файла со старого формата. Показывается один раз
+    /// и снимается пользователем: молча выбросить чужие правила нельзя.
+    @Published public var migrationNotes: [String] = []
 
     private let repository: RulesRepository
-    private let renderer: ConfigRendering
+    private let validator: RulesValidating
+    private let catalog: PresetCatalog
 
-    public init(repository: RulesRepository, renderer: ConfigRendering) {
+    public init(repository: RulesRepository, validator: RulesValidating, catalog: PresetCatalog) {
         self.repository = repository
-        self.renderer = renderer
-        let loaded = repository.load().text
-        self.text = loaded
-        self.validation = renderer.validate(rules: RoutingRules(text: loaded))
+        self.validator = validator
+        self.catalog = catalog
+        let loaded = repository.load()
+        self.rules = loaded.rules
+        self.validation = validator.validate(loaded.rules)
+        self.migrationNotes = loaded.migrationNotes
     }
 
-    public enum SaveError: Error, LocalizedError {
-        case invalidJSON(String)
-        public var errorDescription: String? {
-            switch self {
-            case .invalidJSON(let detail): return "Rules are not valid JSON: \(detail)"
-            }
-        }
+    public var isDirty: Bool { rules != repository.load().rules }
+
+    public func save() throws(RulesSaveError) {
+        if case .rejected(let reason) = validation { throw .rejected(reason) }
+        do { try repository.save(rules) }
+        catch { throw .cannotWrite(detail: "\(error)") }
     }
 
-    public func save() throws {
-        if case .invalid(let detail) = validation {
-            // Своя ошибка, а не TunnelError: редактор правил не про туннель,
-            // и смешивать словари слоёв незачем.
-            throw SaveError.invalidJSON(detail)
-        }
-        try repository.save(RoutingRules(text: text))
+    public func revert() { rules = repository.load().rules }
+
+    // MARK: - Правка
+
+    public func addRule() {
+        rules.rules.append(.init(matchers: [.domainSuffix([])], decision: .direct))
     }
 
-    public func revert() { text = repository.load().text }
-
-    public func format() {
-        guard let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]),
-              let pretty = try? JSONSerialization.data(withJSONObject: obj,
-                                                       options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
-              let s = String(data: pretty, encoding: .utf8) else { return }
-        text = s
+    public func remove(ruleAt index: Int) {
+        guard rules.rules.indices.contains(index) else { return }
+        rules.rules.remove(at: index)
     }
+
+    /// Порядок правил — это их смысл: срабатывает первое совпавшее.
+    public func move(rule from: Int, to: Int) {
+        guard rules.rules.indices.contains(from), to >= 0, to <= rules.rules.count else { return }
+        let rule = rules.rules.remove(at: from)
+        rules.rules.insert(rule, at: to > from ? to - 1 : to)
+    }
+
+    public func addRuleSet() {
+        rules.ruleSets.append(.init(tag: "", url: ""))
+    }
+
+    public func remove(ruleSetAt index: Int) {
+        guard rules.ruleSets.indices.contains(index) else { return }
+        rules.ruleSets.remove(at: index)
+    }
+
+    /// Теги наборов — то, на что ссылаются правила: список для выпадашки.
+    public var availableTags: [String] { rules.ruleSets.map(\.tag).filter { !$0.isEmpty } }
 
     // MARK: - Пресеты
 
-    public struct Preset: Identifiable, Equatable {
-        public var id: String { name }
-        let name: String
-        let resourceName: String
-    }
+    public lazy var presets: [RulesPreset] = catalog.presets()
 
-    static let presets: [Preset] = [
-        .init(name: "Empty",            resourceName: "empty"),
-        .init(name: "RU routing",       resourceName: "ru-routing"),
-        .init(name: "Ad blocking",      resourceName: "ad-blocking"),
-        .init(name: "Full Clash-style", resourceName: "full-clash-style"),
-    ]
+    public func load(preset: RulesPreset) { rules = preset.rules }
+}
 
-    public func load(preset: Preset) {
-        guard let url = Bundle.main.url(forResource: preset.resourceName, withExtension: "json",
-                                        subdirectory: "rule-presets")
-            ?? Bundle.main.url(forResource: preset.resourceName, withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let s = String(data: data, encoding: .utf8) else { return }
-        text = s
-    }
+public enum RulesSaveError: Error, Equatable, Sendable {
+    case rejected(SpecRejection)
+    case cannotWrite(detail: String)
 }

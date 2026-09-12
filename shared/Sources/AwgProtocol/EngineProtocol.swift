@@ -1,60 +1,94 @@
 import Foundation
+import AwgDomain
 
-/// Контракт между GUI и движком (`awgroute-engine`).
+/// Контракт между приложением и движком (`awgroute-engine`).
 ///
-/// Линкуется в оба модуля — одно определение вместо двух наборов констант в
-/// раздельно собираемых бинарях.
+/// Линкуется в оба бинаря и говорит типами домена — одно определение вместо двух
+/// наборов констант в раздельно собираемых модулях.
 ///
-/// ## Что изменилось в v2
+/// ## Что изменилось в v4
 ///
-/// **Конфиг передаётся содержимым, а не путём.** Владельцем файла становится движок:
-/// он пишет его в свой root-only каталог, запускает backend и стирает при остановке.
-/// Это убирает гонку (GUI успевал удалить конфиг раньше, чем backend его открывал)
-/// и заодно всю валидацию пути — префикс, симлинки, TOCTOU, владельца: GUI больше
-/// не называет путь, проверять нечего.
+/// **Вместо команд — желаемое состояние.** Было `start`/`stop`/`restart`: действия,
+/// по которым нельзя понять, что должно быть после сбоя, и чья идемпотентность
+/// определялась через процесс («жив ли») вместо конфига («тот ли»). Из-за этого
+/// `start` с другим профилем на живом туннеле молча ничего не делал, а повторные
+/// попытки после сна приходилось организовывать приложению — то есть процессу,
+/// который умирает первым. Теперь клиент задаёт `DesiredTunnelState`, а сведение
+/// желаемого с фактическим — цикл внутри движка.
 ///
-/// **Появился поток событий.** Движок сам сообщает о смене состояния, а не отвечает
-/// на периодический опрос. Без этого движок не может действовать самостоятельно —
-/// например, переподнять упавший backend и сказать об этом.
+/// **Вместо готового конфига — спецификация.** Приложение больше не присылает JSON
+/// для sing-box: оно присылает профиль и правила, а конфиг для процесса, работающего
+/// от root, движок собирает сам. Проверить подпись клиента без Developer ID нельзя,
+/// поэтому граница держится не на том, КТО просит, а на том, ЧТО можно попросить.
+///
+/// **Вместо строк — типы.** Отказы едут как `EngineFault`, состояния как
+/// `TunnelPhase`. Раньше на проводе был свободный текст, и клиент угадывал смысл
+/// ошибки по её формулировке.
+///
+/// **Одно соединение вместо двух режимов.** Каждое соединение и принимает команды,
+/// и получает события. Отдельной подписки нет, и мёртвый подписчик обнаруживается
+/// чтением, а не неудачной записью при следующем событии.
 public enum EngineProtocol {
 
-    /// Поднимать при каждом несовместимом изменении команд, ответов или событий.
+    /// Поднимать при каждом несовместимом изменении сообщений.
     ///
-    /// v3: в ответ на `status` добавлены сведения о самом движке (`Info`). Формально
-    /// поле опционально, но молча жить с двумя разными формами ответа под одной
-    /// версией — ровно та беда, ради которой версия и заведена: клиент не смог бы
-    /// отличить «движок старый» от «движок сломан».
-    public static let version = 3
+    /// Равенство строгое: движок обновляется вместе с приложением (установщик
+    /// сверяет SHA256 бинарей), поэтому окно совместимости не нужно, а молчаливая
+    /// работа с двумя формами одного сообщения — ровно та беда, ради которой версия
+    /// и заведена.
+    public static let version = 4
 
     // MARK: - Имена и пути
 
     public enum Names {
         public static let daemonLabel = "dev.awgroute.engine"
-        public static let binary = "awgroute-engine"
+        public static let engineBinary = "awgroute-engine"
+        public static let backendBinary = "amnezia-box"
+
         public static let socket = "/var/run/awgroute-engine.sock"
-        public static let installedBinary = "/Library/PrivilegedHelperTools/awgroute-engine"
+
+        /// Каталог для привилегированных бинарей. Root-only на запись — и это
+        /// существенно: движок запускает оттуда backend от root.
+        public static let installDir = "/Library/PrivilegedHelperTools"
+        public static let installedEngine = installDir + "/awgroute-engine"
+
+        /// Backend живёт рядом с движком, а не в бандле приложения.
+        ///
+        /// Раньше движок исполнял `/Applications/AwgRoute.app/Contents/Resources/amnezia-box`.
+        /// Этот путь доступен на запись администратору, а если приложение лежит в
+        /// `~/Applications` — и обычному пользователю: то есть подменой файла можно
+        /// было заставить root выполнить что угодно. Заодно расходились версии —
+        /// приложение проверяло конфиг своим бинарём, движок запускал другой.
+        public static let installedBackend = installDir + "/awgroute-amnezia-box"
+
         public static let launchDaemonPlist = "/Library/LaunchDaemons/dev.awgroute.engine.plist"
 
-        /// Наследие v1 — сносится при установке, иначе в системе окажутся два демона.
+        /// Пути прошлых версий. Сносятся при установке: иначе в системе остаются
+        /// два демона, каждый со своим сокетом, и оба управляют backend'ом.
         public enum Legacy {
-            public static let daemonLabel = "dev.awgroute.helper"
-            public static let socket = "/var/run/awgroute-helper.sock"
-            public static let installedBinary = "/Library/PrivilegedHelperTools/awgroute-helper"
-            public static let launchDaemonPlist = "/Library/LaunchDaemons/com.awgroute.helper.plist"
+            public static let helperLabel = "dev.awgroute.helper"
+            public static let helperPlist = "/Library/LaunchDaemons/com.awgroute.helper.plist"
+            public static let helperBinary = "/Library/PrivilegedHelperTools/awgroute-helper"
+            public static let helperSocket = "/var/run/awgroute-helper.sock"
+            public static let helperStateDir = "/var/db/awgroute-helper"
         }
     }
 
-    /// Каталоги движка. Конфиг живёт здесь, а не в пользовательском Caches:
-    /// каталог доступен только root, поэтому приватный ключ не виден процессам
-    /// пользователя вообще.
+    /// Каталоги движка. Всё, что связано с работой туннеля, лежит здесь и
+    /// принадлежит root: приватный ключ в конфиге не виден процессам пользователя.
     public enum Paths {
         public static let stateDir = "/var/db/awgroute-engine"
-        public static let activeConfig = "/var/db/awgroute-engine/active-config.json"
-        public static let dnsBackup = "/var/db/awgroute-engine/dns-backup.json"
+        public static let activeConfig = stateDir + "/active-config.json"
+        public static let dnsBackup = stateDir + "/dns-backup.json"
+        /// Кеш скачанных rule-set'ов. Переехал из `~/Library/Caches`: туда писал
+        /// root, оставляя в домашнем каталоге пользователя файлы, которые он потом
+        /// не мог удалить.
+        public static let backendCache = stateDir + "/backend-cache.db"
         public static let log = "/var/log/awgroute-engine.log"
         public static let pidFile = "/var/run/awgroute-engine-backend.pid"
 
-        /// Лог backend'а остаётся в home пользователя: его читает GUI без прав root.
+        /// Лог backend'а остаётся в домашнем каталоге владельца: его читает
+        /// приложение без прав root.
         public static let backendLogSubpath = "Library/Logs/AwgRoute"
         public static let backendLogName = "amnezia-box.log"
         public static func backendLog(home: String) -> String {
@@ -62,89 +96,75 @@ public enum EngineProtocol {
         }
     }
 
-    // MARK: - Команды
-
-    public enum Command: String, Codable, Sendable {
-        case start
-        case stop
-        case restart
-        case status
-        /// Подписка на события. Соединение остаётся открытым, движок пишет в него
-        /// по событию на строку, пока клиент не отключится.
-        case subscribe
+    /// Переменные окружения, через которые установщик сообщает движку владельца.
+    public enum Environment {
+        public static let ownerUID = "AWGROUTE_OWNER_UID"
+        public static let ownerUser = "AWGROUTE_OWNER_USER"
     }
 
-    public struct Request: Codable, Sendable {
+    // MARK: - Сообщения
+
+    /// Запрос клиента.
+    public struct ClientMessage: Equatable, Sendable, Codable {
         public var protocolVersion: Int
+        /// Для сопоставления с ответом: по одному соединению идут и ответы, и события.
+        public var id: UUID
         public var command: Command
-        /// Содержимое конфига backend'а. Только для `start` и `restart`.
-        public var config: String?
-        /// Системные DNS-серверы для override. Пустой список — не трогать.
-        public var dnsServers: [String]?
 
-        public init(command: Command, config: String? = nil, dnsServers: [String]? = nil) {
+        public init(id: UUID = UUID(), command: Command) {
             self.protocolVersion = EngineProtocol.version
+            self.id = id
             self.command = command
-            self.config = config
-            self.dnsServers = dnsServers
         }
     }
 
-    // MARK: - Состояние и ответы
-
-    /// Состояние туннеля глазами движка — единственного, кто им владеет.
-    public enum State: Codable, Equatable, Sendable {
-        case stopped
-        case running(pid: Int32)
-        case failed(reason: String)
+    public enum Command: Equatable, Sendable, Codable {
+        /// Отдать текущий снимок и ничего не менять.
+        case query
+        /// Задать желаемое состояние. Применение асинхронно: ответ подтверждает
+        /// приём, ход виден в событиях.
+        case setDesired(DesiredTunnelState)
     }
 
-    /// Сведения о самом движке — для диагностики из UI.
+    /// Сообщение движка. Ответ на запрос либо самостоятельное событие.
+    public enum ServerMessage: Equatable, Sendable, Codable {
+        case reply(id: UUID, result: CommandResult)
+        case event(EngineSnapshot)
+    }
+
+    public enum CommandResult: Equatable, Sendable, Codable {
+        case accepted(EngineSnapshot)
+        case failed(EngineFault)
+    }
+
+    // MARK: - Кадрирование и кодирование
+
+    /// Сообщения разделяются `\n` в обе стороны. JSON-кодировщик экранирует переводы
+    /// строк внутри значений, поэтому разделитель однозначен.
+    public static let messageDelimiter: UInt8 = 0x0A
+
+    /// Предел на одно сообщение. Спека содержит правила пользователя, но не бесконечна.
+    public static let maxMessageBytes = 4 * 1024 * 1024
+
+    /// Единый кодировщик для обеих сторон.
     ///
-    /// Раньше о движке нельзя было узнать ничего, кроме «сокет существует»:
-    /// разбираться, жив ли он и давно ли, приходилось через `ps` в терминале.
-    public struct Info: Codable, Equatable, Sendable {
-        public var pid: Int32
-        /// Секунд с момента запуска движка.
-        public var uptime: Int
-        public var version: Int
-
-        public init(pid: Int32, uptime: Int, version: Int = EngineProtocol.version) {
-            self.pid = pid
-            self.uptime = uptime
-            self.version = version
+    /// Стратегия дат задана явно: значение по умолчанию у `JSONEncoder` и
+    /// `JSONDecoder` совпадает сегодня, но это совпадение, а не контракт, и разъезд
+    /// проявился бы как «движок отвечает неразборчиво» без единой подсказки.
+    public enum Codec {
+        public static func encoder() -> JSONEncoder {
+            let e = JSONEncoder()
+            e.dateEncodingStrategy = .iso8601
+            // Стабильный порядок ключей: без него эталон провода нестабилен, а
+            // сравнивать сообщения в отладке невозможно.
+            e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return e
         }
-    }
 
-    public struct Response: Codable, Sendable {
-        public var protocolVersion: Int
-        public var ok: Bool
-        public var state: State?
-        public var error: String?
-        /// Заполняется на `status`. Опционально: старые движки поля не пришлют.
-        public var engine: Info?
-
-        public init(ok: Bool, state: State? = nil, error: String? = nil, engine: Info? = nil) {
-            self.protocolVersion = EngineProtocol.version
-            self.ok = ok
-            self.state = state
-            self.error = error
-            self.engine = engine
+        public static func decoder() -> JSONDecoder {
+            let d = JSONDecoder()
+            d.dateDecodingStrategy = .iso8601
+            return d
         }
-    }
-
-    /// Событие в подписке. Одна строка JSON на событие, разделитель — `\n`.
-    public struct Event: Codable, Sendable {
-        public var protocolVersion: Int
-        public var state: State
-
-        public init(state: State) {
-            self.protocolVersion = EngineProtocol.version
-            self.state = state
-        }
-    }
-
-    public static func versionMismatch(clientVersion: Int) -> String {
-        "engine speaks protocol v\(version), client sent v\(clientVersion) — reinstall the engine"
     }
 }

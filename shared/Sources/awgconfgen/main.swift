@@ -2,71 +2,94 @@ import Foundation
 import AwgDomain
 import AwgConfig
 
-// Использование:
-//   awgconfgen <file.conf>                            → полный JSON-конфиг amnezia-box на stdout
-//   awgconfgen --endpoint-only <file.conf>            → только endpoint-объект
-//   awgconfgen --rules <rules.json> <file.conf>       → полный конфиг с пользовательской route-секцией
+// Отладочная утилита: собирает ровно тот конфиг, который собрал бы движок.
 //
-// Удобно для:
+//   awgconfgen <file.conf>                       → полный JSON-конфиг amnezia-box
+//   awgconfgen --endpoint-only <file.conf>       → только объект endpoint
+//   awgconfgen --rules <rules.json> <file.conf>  → полный конфиг с правилами пользователя
+//
 //   swift run awgconfgen tests/conf-samples/example.conf > /tmp/cfg.json
 //   backend/amnezia-box check -c /tmp/cfg.json
+//
+// Пути и секреты подставляются отладочные: настоящие знает только движок, и
+// узнавать их у него утилите незачем.
 
-func usageAndExit() -> Never {
-    FileHandle.standardError.write(Data("usage: awgconfgen [--endpoint-only] [--rules <rules.json>] <file.conf>\n".utf8))
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("awgconfgen: \(message)\n".utf8))
+    exit(1)
+}
+
+func usage() -> Never {
+    FileHandle.standardError.write(Data(
+        "usage: awgconfgen [--endpoint-only] [--rules <rules.json>] <file.conf>\n".utf8))
     exit(2)
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
 var endpointOnly = false
-var rulesPath: String? = nil
-var nativeTun = false
+var rulesPath: String?
+
 if let i = args.firstIndex(of: "--endpoint-only") {
     endpointOnly = true
     args.remove(at: i)
 }
 if let i = args.firstIndex(of: "--rules") {
     args.remove(at: i)
-    guard i < args.count else { usageAndExit() }
+    guard i < args.count else { usage() }
     rulesPath = args.remove(at: i)
 }
-if let i = args.firstIndex(of: "--native-tun") {
-    nativeTun = true
-    args.remove(at: i)
-}
-guard args.count == 1 else { usageAndExit() }
+guard args.count == 1 else { usage() }
 
-let path = args[0]
-let text: String
+let confPath = args[0]
+guard let confText = try? String(contentsOfFile: confPath, encoding: .utf8) else {
+    fail("cannot read \(confPath)")
+}
+
+let parsed: ParsedConfig
 do {
-    text = try String(contentsOfFile: path, encoding: .utf8)
+    parsed = try AwgConfigParser.parse(confText)
 } catch {
-    FileHandle.standardError.write(Data("read \(path): \(error)\n".utf8))
-    exit(1)
+    fail("parse \(confPath): \(error)")
+}
+for warning in parsed.warnings {
+    FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
 }
 
+var rules = RoutingRules.empty
+if let rulesPath {
+    guard let text = try? String(contentsOfFile: rulesPath, encoding: .utf8) else {
+        fail("cannot read \(rulesPath)")
+    }
+    // Утилита принимает и старый формат: ей скармливают файлы из репозитория и
+    // из домашнего каталога, а они пока в нём.
+    if let typed = try? JSONDecoder().decode(RoutingRules.self, from: Data(text.utf8)) {
+        rules = typed
+    } else {
+        let imported = LegacyRulesImport.convert(text)
+        for warning in imported.warnings {
+            FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
+        }
+        rules = imported.rules
+    }
+}
+
+let runtime = SingBoxConfig.Runtime(
+    cacheFilePath: "/tmp/awgconfgen-cache.db",
+    clashListen: "127.0.0.1:9090",
+    clashSecret: "debug-secret"
+)
+
+let spec = TunnelSpec(profileID: UUID(),
+                      profileName: (confPath as NSString).lastPathComponent,
+                      config: parsed.config,
+                      rules: rules)
+
 do {
-    let cfg = try AwgConfigParser.parse(text)
-    for w in cfg.warnings {
-        FileHandle.standardError.write(Data("warning: \(w)\n".utf8))
-    }
-    // rules.json = секция route + опциональная секция dns. Разбираем ровно так же,
-    // как ConnectionCoordinator, иначе CLI генерит не то, что приложение, и отладка
-    // «у меня в awgconfgen работает» уводит в сторону.
-    var userRoute: [String: Any]? = nil
-    var userDNS: [String: Any]? = nil
-    if let p = rulesPath {
-        let rd = try Data(contentsOf: URL(fileURLWithPath: p))
-        userRoute = try JSONSerialization.jsonObject(with: rd) as? [String: Any]
-        userDNS = AwgJSONGenerator.userDNSSection(from: userRoute)
-    }
-    var opts = AwgJSONGenerator.Options()
-    opts.useNativeTunMode = nativeTun
     let json = endpointOnly
-        ? try AwgJSONGenerator.endpointJSON(from: cfg, options: opts)
-        : try AwgJSONGenerator.fullConfigJSON(from: cfg, options: opts, userRoute: userRoute, userDNS: userDNS)
+        ? try SingBoxConfig.endpointJSON(from: parsed.config, runtime: runtime)
+        : try SingBoxConfig.render(spec: spec, runtime: runtime)
     FileHandle.standardOutput.write(json)
     FileHandle.standardOutput.write(Data("\n".utf8))
 } catch {
-    FileHandle.standardError.write(Data("parse: \(error)\n".utf8))
-    exit(1)
+    fail("render: \(error)")
 }

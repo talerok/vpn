@@ -14,7 +14,7 @@ REPO_URL="${REPO_URL:-https://github.com/hoaxisr/amnezia-box.git}"
 # Пин на КОММИТ, а не на ветку awg-1.14.0: ветка движется, и сборка перестала бы
 # быть воспроизводимой. Это первый ref с amneziawg-go/v3 — то есть с AmneziaWG 3.1
 # (header protection, диапазоны таймингов). Схема endpoint'а в option/awg.go —
-# источник правды для AwgJSONGenerator.
+# источник правды для SingBoxConfig.
 REF="${REF:-0b3dfaab51561c3d90432d29d3c192018c400138}"
 SRC_DIR="${SCRIPT_DIR}/src"
 OUT_BIN="${SCRIPT_DIR}/amnezia-box"

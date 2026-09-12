@@ -2,7 +2,7 @@ import Foundation
 import Security
 import AwgDomain
 
-/// Реализация `SecretStore` поверх Keychain.
+/// Секреты профилей в Keychain.
 ///
 /// `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`: читается только когда пользователь
 /// вошёл, и не уезжает в iCloud-бэкап — AWG-ключ привязан к устройству, синхронизировать
@@ -92,30 +92,5 @@ public struct KeychainSecretStore: SecretStore {
 
     private func delete(account: String) {
         SecItemDelete(baseQuery(account) as CFDictionary)
-    }
-}
-
-/// Реализация `SecretGenerating` на системном CSPRNG.
-///
-/// Помнит последний выданный секрет: его генерирует сценарий подключения (он попадает
-/// в конфиг backend'а), а предъявлять его должна телеметрия. Общий объект — явная
-/// связь между ними, вместо статической переменной, о которой знают все и никто.
-public final class ClashSecretProvider: SecretGenerating, @unchecked Sendable {
-    public init() {}
-
-    private let lock = NSLock()
-    private var value: String?
-
-    public var current: String? {
-        lock.lock(); defer { lock.unlock() }
-        return value
-    }
-
-    public func newSecret() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        let s = bytes.map { String(format: "%02x", $0) }.joined()
-        lock.lock(); value = s; lock.unlock()
-        return s
     }
 }

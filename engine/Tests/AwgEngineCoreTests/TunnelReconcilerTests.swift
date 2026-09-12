@@ -109,14 +109,14 @@ final class TunnelReconcilerTests: XCTestCase {
         await attach()
         let bad = TunnelSpec(profileID: UUID(), profileName: "bad",
                              config: Sample.config(),
-                             rules: RoutingRules(text: #"{"experimental":{}}"#))
+                             rules: RoutingRules(
+                                rules: [.init(matchers: [.ruleSet(["geoip-ru"])], decision: .direct)]))
         let result = await reconciler.setDesired(.up(bad))
 
         guard case .failure(let fault) = result else {
             return XCTFail("нарушение контракта клиентом должно отвергаться сразу")
         }
-        XCTAssertEqual(fault, .specRejected(.rulesForbiddenKey(key: "experimental",
-                                                              path: "experimental")))
+        XCTAssertEqual(fault, .specRejected(.unknownRuleSet(tag: "geoip-ru")))
         // Состояние не тронуто: отказ на приёме не должен ронять работающий туннель.
         let snapshot = await reconciler.snapshot()
         XCTAssertEqual(snapshot.desired, .down)

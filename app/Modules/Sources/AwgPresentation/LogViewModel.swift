@@ -20,6 +20,10 @@ public final class LogViewModel: ObservableObject {
     private var followTask: Task<Void, Never>?
     private var lifecycleTask: Task<Void, Never>?
     private var stopTask: Task<Void, Never>?
+    /// Видели ли хоть одну фазу. Поток отдаёт текущее значение первым, и на старте
+    /// это `.down` — без этой отметки в пустую панель через три секунды падало
+    /// «tunnel stopped», хотя ничего не запускалось и не останавливалось.
+    private var sawAnyPhase = false
 
     private static let maxLines = 5_000
     /// Сколько ждать после остановки, прежде чем отцепиться. Залп приходит уже после
@@ -31,7 +35,7 @@ public final class LogViewModel: ObservableObject {
 
     public init(source: LogSource,
                 fileURL: URL,
-                statusUpdates: @escaping @Sendable () -> AsyncStream<TunnelStatus>,
+                phaseUpdates: @escaping @Sendable () -> AsyncStream<TunnelPhase>,
                 gracePeriod: Duration = .seconds(3)) {
         self.source = source
         self.fileURL = fileURL
@@ -42,8 +46,8 @@ public final class LogViewModel: ObservableObject {
         lines = source.recentTail()
 
         lifecycleTask = Task { [weak self] in
-            for await status in statusUpdates() {
-                self?.handle(status)
+            for await phase in phaseUpdates() {
+                self?.handle(phase)
             }
         }
     }
@@ -63,22 +67,25 @@ public final class LogViewModel: ObservableObject {
 
     // MARK: - Правило
 
-    func handle(_ status: TunnelStatus) {
-        switch status {
-        case .starting:
+    func handle(_ phase: TunnelPhase) {
+        defer { sawAnyPhase = true }
+        // Первое сообщение — это снимок текущего состояния, а не переход.
+        if !sawAnyPhase, phase == .down { return }
+        switch phase {
+        case .activating:
             stopTask?.cancel(); stopTask = nil
             mark("connecting")
             follow()
-        case .running:
+        case .up:
             stopTask?.cancel(); stopTask = nil
             mark("tunnel up")
             follow()
-        case .stopping:
-            break   // отцепляемся по факту остановки, не по началу
-        case .stopped:
+        case .deactivating:
+            break   // отцепляемся по факту остановки, не по её началу
+        case .down:
             scheduleUnfollow(marking: "tunnel stopped")
-        case .failed(let reason):
-            scheduleUnfollow(marking: "failed: \(reason)")
+        case .failed(let fault, _):
+            scheduleUnfollow(marking: "failed: \(EngineText.describe(fault))")
         }
     }
 
@@ -99,7 +106,10 @@ public final class LogViewModel: ObservableObject {
     /// Поставь отбивку сразу — и шум окажется под ней, то есть будет выглядеть как
     /// активность после выключения. Ровно та путаница, ради которой всё и делалось.
     private func scheduleUnfollow(marking text: String) {
-        guard stopTask == nil else { return }
+        // Отказ, пришедший вслед за остановкой, заменяет отбивку: иначе
+        // пользователь читает «tunnel stopped» вместо причины отказа.
+        stopTask?.cancel()
+        stopTask = nil
         stopTask = Task { [weak self] in
             guard let grace = self?.gracePeriod else { return }
             try? await Task.sleep(for: grace)

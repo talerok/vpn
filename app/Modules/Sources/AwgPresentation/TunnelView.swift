@@ -49,11 +49,13 @@ public struct TunnelView: View {
             set: { id in
                 guard let id, profiles.profiles.contains(where: { $0.id == id }) else { return }
                 Task {
-                    // Смена профиля при живом туннеле = переподнять его с новым конфигом.
-                    let wasRunning = tunnel.status.isRunning
-                    if wasRunning { await tunnel.disconnect() }
+                    // Смена профиля при живом туннеле — это просто новое желаемое
+                    // состояние. Движок сам увидит, что применённое поколение
+                    // устарело, и перезапустит туннель; снимать его вручную,
+                    // как раньше, не нужно и вредно — резолвер «моргал».
+                    let wasRequested = tunnel.desired.isUp
                     profiles.activeID = id
-                    if wasRunning { await tunnel.connect(profile: profiles.activeProfile) }
+                    if wasRequested { await tunnel.connect(profile: profiles.activeProfile) }
                 }
             }
         )) {
@@ -78,15 +80,31 @@ public struct TunnelView: View {
                             Button(role: .destructive) {
                                 Task {
                                     // Активный профиль удаляем только после остановки:
-                                    // иначе UI, где живёт Disconnect, исчезает вместе
-                                    // с профилем, а туннель и DNS-override остаются.
-                                    if profiles.activeID == p.id, isRunning {
+                                    // иначе туннель и DNS-override остаются, а вернуть
+                                    // их в исходное некому — профиля уже нет.
+                                    if profiles.activeID == p.id, tunnel.desired.isUp {
                                         await tunnel.disconnect()
                                     }
                                     do { try profiles.delete(p) }
                                     catch { deleteError = error.localizedDescription }
                                 }
                             } label: { Label("Delete", systemImage: "trash") }
+                        }
+                    }
+                }
+            }
+
+            // Профиль, который не прочитался, раньше просто исчезал из списка вместе
+            // со ссылкой на свои секреты в Keychain — пользователь видел «профилей
+            // нет» без единого объяснения.
+            if !profiles.unreadable.isEmpty {
+                Section("Unreadable") {
+                    ForEach(profiles.unreadable, id: \.fileName) { entry in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(entry.fileName, systemImage: "exclamationmark.triangle")
+                                .font(.caption)
+                            Text(entry.reason)
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -105,10 +123,36 @@ public struct TunnelView: View {
             profileDetail(active)
         } else {
             VStack(spacing: 16) {
+                // Туннель может работать и без выбранного профиля: движок пережил
+                // перезапуск приложения и держит соединение, а профиль удалён или
+                // приложение поставлено заново. Раньше состояние и кнопка жили
+                // только внутри карточки профиля, и окно не показывало ни того, ни
+                // другого — снять туннель можно было только из строки состояния.
+                if tunnel.link == .connected, tunnel.desired.isUp || tunnel.phase.isUp {
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            statusBadge
+                            Text(EngineText.label(tunnel.phase))
+                        }
+                        Text("A tunnel is running, but no profile is selected here.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Disconnect") { Task { await tunnel.disconnect() } }
+                            .disabled(tunnel.isBusy)
+                    }
+                    .padding()
+                    .background(Color(NSColor.controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
                 Image(systemName: "tray").font(.system(size: 48)).foregroundStyle(.secondary)
                 Text("Select a profile or import a `.conf` file.")
                     .font(.title3).foregroundStyle(.secondary)
                 Button("Import .conf…") { importViaPanel() }
+
+                if let failure = tunnel.lastFailure {
+                    Text(EngineText.describe(failure))
+                        .font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -119,31 +163,46 @@ public struct TunnelView: View {
                 Text(profile.name).font(.title)
                 Spacer()
                 statusBadge.padding(.trailing, 4)
-                Text(tunnel.status.label).foregroundStyle(.secondary)
+                // Потеряв связь, мы не знаем состояния туннеля. Показывать
+                // последний снимок как действительность — это «Connected (pid 812)»
+                // рядом с «движок не установлен» на одном экране.
+                Text(tunnel.link == .connected
+                     ? EngineText.label(tunnel.phase)
+                     : EngineText.label(tunnel.link))
+                    .foregroundStyle(.secondary)
             }
             HStack {
                 Button(connectLabel) {
                     Task {
-                        if isRunning { await tunnel.disconnect() }
-                        else         { await tunnel.connect(profile: profiles.activeProfile) }
+                        if tunnel.desired.isUp { await tunnel.disconnect() }
+                        else { await tunnel.connect(profile: profiles.activeProfile) }
                     }
                 }
                 .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(!canToggle)
                 .controlSize(.large)
-                Text(tunnel.backendAvailable ? "Backend OK" : "Backend missing — run backend/build.sh")
-                    .font(.caption).foregroundStyle(tunnel.backendAvailable ? .green : .red)
+
+                if tunnel.link != .connected {
+                    Text(EngineText.hint(tunnel.link))
+                        .font(.caption).foregroundStyle(.red)
+                }
             }
             .padding(.bottom, 4)
 
-            if tunnel.status.isRunning {
+            if let failure = tunnel.lastFailure {
+                Text(EngineText.describe(failure))
+                    .font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if tunnel.phase.isUp {
                 telemetryStrip
             }
 
             GroupBox("Interface") {
                 VStack(alignment: .leading, spacing: 4) {
                     field("Address", profile.config.interface.address.joined(separator: ", "))
-                    field("Private key", profile.maskedPrivateKey)
+                    field("Private key", profile.maskedPrivateKey ?? "stored in Keychain")
                     if !profile.config.interface.dns.isEmpty {
                         field("DNS", profile.config.interface.dns.joined(separator: ", "))
                     }
@@ -159,7 +218,7 @@ public struct TunnelView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         field("Endpoint", "\(peer.endpointHost):\(peer.endpointPort)")
                         field("Public key", Profile.mask(peer.publicKey))
-                        if peer.presharedKey != nil { field("Preshared key", "(stored in Keychain)") }
+                        if peer.presharedKey != nil { field("Preshared key", "stored in Keychain") }
                         field("AllowedIPs", peer.allowedIPs.joined(separator: ", "))
                         if let ka = peer.persistentKeepalive { field("Keepalive", "\(ka)s") }
                     }
@@ -246,27 +305,34 @@ public struct TunnelView: View {
         }
     }
 
-    private var isRunning: Bool { tunnel.status.isRunning }
-
+    /// Кнопка отражает ЖЕЛАЕМОЕ состояние, а не фактическое.
+    ///
+    /// Пока движок переподключается после сбоя, туннель не поднят — но заказан, и
+    /// осмысленное действие здесь «отключить», а не «подключить». Раньше кнопка
+    /// смотрела на факт и в этот момент предлагала подключиться заново.
     private var canToggle: Bool {
-        guard tunnel.backendAvailable, !tunnel.status.isTransitioning else { return false }
-        return profiles.activeProfile != nil
-    }
-    private var connectLabel: String {
-        switch tunnel.status {
-        case .running:  return "Disconnect"
-        case .starting: return "Connecting…"
-        case .stopping: return "Stopping…"
-        default:        return "Connect"
+        // Во время перехода жать нечего: пока идёт заказанная остановка, подпись
+        // берётся из желаемого состояния и предлагает «Connect», а нажатие
+        // отправило бы «поднять» посреди разборки.
+        guard tunnel.isEngineAvailable, !tunnel.isBusy, !tunnel.phase.isTransitioning else {
+            return false
         }
+        return tunnel.desired.isUp || profiles.activeProfile != nil
     }
+
+    private var connectLabel: String {
+        tunnel.desired.isUp ? "Disconnect" : "Connect"
+    }
+
     private var statusBadge: some View { Circle().fill(badgeColor).frame(width: 12, height: 12) }
+
     private var badgeColor: Color {
-        switch tunnel.status {
-        case .stopped:             return .gray
-        case .starting, .stopping: return .yellow
-        case .running:             return .green
-        case .failed:              return .red
+        guard tunnel.link == .connected else { return .secondary }
+        switch tunnel.phase {
+        case .down:                      return .gray
+        case .activating, .deactivating: return .yellow
+        case .up:                        return .green
+        case .failed:                    return .red
         }
     }
 
@@ -287,9 +353,9 @@ public struct TunnelView: View {
         do {
             let p = try profiles.importConf(at: url)
             if profiles.activeID == nil { profiles.activeID = p.id }
-            importWarnings = profiles.lastImportWarnings
+            importWarnings = profiles.lastImportWarnings.map(EngineText.describe)
         } catch {
-            importError = "\(error.localizedDescription)\n\n\(error)"
+            importError = "\(error)"
         }
     }
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
@@ -310,7 +376,7 @@ public struct TunnelView: View {
 // macOS 14+: onChange(of:) { old, new in } — new two-parameter form.
 private extension View {
     @ViewBuilder
-    public func onChangeCompat<V: Equatable>(of value: V, _ action: @escaping (V) -> Void) -> some View {
+    func onChangeCompat<V: Equatable>(of value: V, _ action: @escaping (V) -> Void) -> some View {
         if #available(macOS 14.0, *) {
             self.onChange(of: value) { _, new in action(new) }
         } else {

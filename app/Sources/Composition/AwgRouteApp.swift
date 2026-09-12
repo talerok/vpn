@@ -1,6 +1,6 @@
 import SwiftUI
-import AwgInfrastructure
 import AwgPresentation
+import AwgComposition
 
 @main
 struct AwgRouteApp: App {
@@ -11,18 +11,17 @@ struct AwgRouteApp: App {
     @StateObject private var tunnel: TunnelStore
     @StateObject private var logs: LogViewModel
     @StateObject private var telemetry: Telemetry
+    @StateObject private var engine: EngineStore
     @StateObject private var menuBar = MenuBarController()
-
-    private let container: AppContainer
 
     init() {
         let container = AppContainer()
-        self.container = container
         _profiles  = StateObject(wrappedValue: container.profiles)
         _rules     = StateObject(wrappedValue: container.rules)
         _tunnel    = StateObject(wrappedValue: container.tunnel)
         _logs      = StateObject(wrappedValue: container.logs)
         _telemetry = StateObject(wrappedValue: container.telemetry)
+        _engine    = StateObject(wrappedValue: container.engine)
     }
 
     var body: some Scene {
@@ -33,14 +32,18 @@ struct AwgRouteApp: App {
                 .environmentObject(tunnel)
                 .environmentObject(logs)
                 .environmentObject(telemetry)
-                .environmentObject(container.engine)
+                .environmentObject(engine)
                 .frame(minWidth: 820, minHeight: 560)
-                .onAppear {
-                    appDelegate.tunnel = tunnel
-                    menuBar.install(tunnel: tunnel, profiles: profiles)
-                    appDelegate.bindTelemetry(tunnel: tunnel, telemetry: telemetry)
-                    container.supervisor.start()
-                    Task { await container.installer.installOnFirstLaunchIfNeeded() }
+                .onAppear { menuBar.install(tunnel: tunnel, profiles: profiles) }
+                .task {
+                    // Установка идёт ПЕРВОЙ: без движка приложение не может ничего,
+                    // а автоматика, которая раньше запускалась до неё, на первом
+                    // запуске просто не включалась — и не включалась до перезапуска.
+                    await engine.installIfNeededOnLaunch()
+                    await tunnel.refresh()
+                    // Если движок перезапускался, пока приложения не было, он держит
+                    // туннель, но не знает, чей он. Возвращаем состоянию определённость.
+                    await tunnel.reassertIfAdopted(profile: profiles.activeProfile)
                 }
         }
         .windowResizability(.contentSize)

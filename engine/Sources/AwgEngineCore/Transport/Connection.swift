@@ -52,6 +52,11 @@ final class Connection: @unchecked Sendable {
 
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        // Запись в сокет с отвалившимся клиентом поднимает SIGPIPE, а сигнал по
+        // умолчанию завершает процесс. Глобальный SIG_IGN стоит в сервере, но
+        // жизнь демона не должна зависеть от того, кто именно создал соединение.
+        var noSIGPIPE: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size))
 
         readSource.setEventHandler { [weak self] in self?.readAvailable() }
         writeSource.setEventHandler { [weak self] in self?.flush() }

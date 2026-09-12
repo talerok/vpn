@@ -22,7 +22,12 @@ public enum LogTailer {
             // Открыть/переоткрыть файл если изменился inode (или ещё не открыт)
             let attrs = try? fm.attributesOfItem(atPath: path)
             let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-            if handle == nil || inode != lastInode {
+            let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+            // Усечение на месте inode не меняет. Без сравнения размера со смещением
+            // чтение навсегда упирается за конец файла, и панель мертва до
+            // перезапуска приложения — а усекают лог и logrotate, и сам backend.
+            let truncated = (handle?.offsetInFile ?? 0) > size
+            if handle == nil || inode != lastInode || truncated {
                 try? handle?.close()
                 handle = nil
                 pending.removeAll(keepingCapacity: true)

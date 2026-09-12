@@ -26,7 +26,11 @@ for dir in shared engine app; do
         --exclude 'src' --exclude 'amnezia-box' "$ROOT/$dir" "$WORK/" 2>/dev/null
 done
 
-pass=0; fail=0
+# Сборка тестов идёт отдельно от прогона. Иначе снятие инварианта, которое
+# ЛОМАЕТ КОМПИЛЯЦИЮ, неотличимо от красного набора: `swift test` возвращает
+# ненулевой код в обоих случаях, и строка манифеста засчитывается покрытой, ничего
+# не проверив. Так и было засчитано «повторов не будет».
+pass=0; fail=0; hang=0
 while IFS= read -r entry; do
   case "$entry" in ''|'#'*) continue ;; esac
   IFS='::' read -r _ <<< ""   # заглушка: разбор ниже, через python
@@ -56,11 +60,19 @@ PY
   # Таймаут обязателен: снятый инвариант может не уронить набор, а подвесить
   # его — именно так ведёт себя открытие именованного канала на запись. Без
   # предела скрипт вставал бы намертво на собственной находке.
+  if ! swift build --build-tests --package-path "$WORK/$package" >/dev/null 2>&1; then
+    printf '  НЕ КОМПИЛИРУЕТСЯ   %s\n' "$description"
+    printf '                     замена ломает сборку — проверкой это не является\n'
+    fail=$((fail + 1))
+    mv "$target.orig" "$target"
+    continue
+  fi
+
   perl -e 'alarm shift; exec @ARGV' "$TIMEOUT" \
       swift test --package-path "$WORK/$package" >/dev/null 2>&1
   case "$?" in
     0)   printf '  НЕ ПРОВЕРЯЕТСЯ     %s\n' "$description"; fail=$((fail + 1)) ;;
-    142) printf '  ok (по зависанию)  %s\n' "$description"; pass=$((pass + 1)) ;;
+    142) printf '  ok (по зависанию)  %s\n' "$description"; hang=$((hang + 1)) ;;
     *)   printf '  ok                 %s\n' "$description"; pass=$((pass + 1)) ;;
   esac
   # Бьём только по СВОИМ процессам: без привязки к рабочей копии этот вызов
@@ -70,5 +82,7 @@ PY
 done < scripts/invariants.txt
 
 echo
-echo "покрыто: $pass, не покрыто: $fail"
+# Зависание считается отдельно: метка честная, но в CI это таймаут задачи,
+# неотличимый от сбоя инфраструктуры, и складывать его с обычной краснотой нельзя.
+echo "покрыто: $pass, по зависанию: $hang, не покрыто: $fail"
 [ "$fail" -eq 0 ]

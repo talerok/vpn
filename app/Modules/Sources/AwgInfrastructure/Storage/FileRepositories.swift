@@ -1,77 +1,107 @@
 import Foundation
 import AwgDomain
+import AwgConfig
 
-/// Реализация `ProfileRepository`: профиль — JSON-файл в Application Support.
+/// Профиль — JSON-файл в Application Support.
 ///
 /// Секретов в файле нет: на их месте `Profile.secretPlaceholder`, настоящие значения
 /// живут в `SecretStore`.
 public struct FileProfileRepository: ProfileRepository {
-    public let directory: URL
 
-    private var encoder: JSONEncoder {
-        let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        e.dateEncodingStrategy = .iso8601
-        return e
-    }
-    private var decoder: JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }
+    public let directory: URL
 
     public init(directory: URL) {
         self.directory = directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    public func load() throws -> [Profile] {
+    public func load() throws -> ProfileLoad {
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory,
                                                                  includingPropertiesForKeys: nil)) ?? []
         var profiles: [Profile] = []
+        var unreadable: [UnreadableProfile] = []
         for url in urls where url.pathExtension == "json" {
             do {
-                profiles.append(try decoder.decode(Profile.self, from: try Data(contentsOf: url)))
+                profiles.append(try Self.decoder.decode(Profile.self, from: try Data(contentsOf: url)))
             } catch {
-                // Не проглатываем молча: раньше повреждённый профиль просто исчезал
-                // из списка вместе со ссылкой на свои секреты в Keychain, и пользователь
-                // видел «профилей нет» без единого объяснения.
-                NSLog("[AwgRoute] skipping unreadable profile \(url.lastPathComponent): \(error)")
+                // Нечитаемый профиль возвращается наверх, а не пропадает молча:
+                // раньше он просто исчезал из списка вместе со ссылкой на свои
+                // секреты в Keychain, и пользователь видел «профилей нет» без
+                // единого объяснения.
+                unreadable.append(UnreadableProfile(fileName: url.lastPathComponent,
+                                                    reason: Self.describe(error)))
             }
         }
-        return profiles.sorted { $0.createdAt < $1.createdAt }
+        return ProfileLoad(profiles: profiles.sorted { $0.createdAt < $1.createdAt },
+                           unreadable: unreadable)
     }
 
     public func save(_ profile: Profile) throws {
         let url = directory.appendingPathComponent("\(profile.id.uuidString).json")
-        try encoder.encode(profile).write(to: url, options: .atomic)
-        // Профиль не содержит секретов, но содержит endpoint'ы, адреса и параметры
-        // обфускации — не повод показывать это другим пользователям машины.
+        try Self.encoder.encode(profile).write(to: url, options: .atomic)
+        // Секретов в профиле нет, но есть адреса, endpoint'ы и параметры обфускации —
+        // не повод показывать это другим пользователям машины.
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     public func delete(id: UUID) throws {
         let url = directory.appendingPathComponent("\(id.uuidString).json")
         do { try FileManager.default.removeItem(at: url) }
-        catch let e as CocoaError where e.code == .fileNoSuchFile { /* уже удалён извне */ }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { /* уже удалён извне */ }
+    }
+
+    private static func describe(_ error: Error) -> String {
+        if case ProfileSchemaError.tooNew(let found, let supported) = error {
+            return "schema v\(found), this build understands v\(supported)"
+        }
+        return "\(error)"
+    }
+
+    private static var encoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    private static var decoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
     }
 }
 
-/// Реализация `RulesRepository`: правила — один JSON-файл на всё приложение.
+/// Правила — один JSON-файл на всё приложение. Он же то, что пользователь правит
+/// руками, поэтому формат не оборачиваем ничем своим.
 public struct FileRulesRepository: RulesRepository {
+
     public let file: URL
 
     public init(file: URL) {
         self.file = file
     }
 
-    public func load() -> RoutingRules {
-        guard let data = try? Data(contentsOf: file),
-              let text = String(data: data, encoding: .utf8) else { return .empty }
-        return RoutingRules(text: text)
+    /// Читает правила, переводя файл старого формата на месте.
+    ///
+    /// Перевод одноразовый: результат тут же записывается обратно, поэтому дальше
+    /// работает только новый путь. Потери перевода видит `migrate`, а не тишина —
+    /// стор показывает их пользователю.
+    public func load() -> RulesLoad {
+        guard let data = try? Data(contentsOf: file) else { return RulesLoad(rules: .empty) }
+        if let typed = try? JSONDecoder().decode(RoutingRules.self, from: data) {
+            return RulesLoad(rules: typed)
+        }
+        let result = LegacyRulesImport.convert(String(decoding: data, as: UTF8.self))
+        // Старый файл сохраняем рядом: перевод неполон ровно настолько, насколько
+        // сообщает `warnings`, и пользователю может понадобиться посмотреть исходник.
+        try? data.write(to: file.appendingPathExtension("legacy"), options: .atomic)
+        try? save(result.rules)
+        return RulesLoad(rules: result.rules, migrationNotes: result.warnings)
     }
 
     public func save(_ rules: RoutingRules) throws {
-        try Data(rules.text.utf8).write(to: file, options: .atomic)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys]
+        try encoder.encode(rules).write(to: file, options: .atomic)
     }
 }

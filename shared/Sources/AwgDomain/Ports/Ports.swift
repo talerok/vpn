@@ -1,51 +1,113 @@
 import Foundation
 
 // Порты — единственный способ, которым домен дотягивается наружу. Все зависимости
-// направлены сюда, внутрь: инфраструктура знает о домене, домен об инфраструктуре — нет.
-// Поэтому сценарии тестируются без macOS, без root и без реального backend'а.
+// направлены сюда, внутрь: адаптеры знают о домене, домен об адаптерах — нет.
+//
+// Портов стало заметно меньше, чем было. Причина в том, что приложение перестало
+// управлять туннелем пошагово: сеть, сон, повторные попытки, рендеринг конфига и
+// его проверка переехали в движок, который и владеет результатом. Приложению
+// остались профили, секреты, правила и наблюдение.
 
-// MARK: - Управление туннелем
+// MARK: - Движок
 
-/// Канал к тому, кто реально владеет процессом backend'а (у нас — helper-демон).
+/// Сеанс связи с движком.
 ///
-/// Здесь нет ни pid-файлов, ни `kill(pid, 0)`: приложение больше не пытается
-/// самостоятельно судить о живости процесса. Единственный источник истины — `status()`.
-public protocol TunnelGateway: Sendable {
-    /// Доступен ли канал вообще (helper установлен и отвечает).
-    var isAvailable: Bool { get }
+/// Приложение задаёт ЖЕЛАЕМОЕ состояние и наблюдает снимки. Пошаговых команд
+/// (`start`/`stop`/`restart`) здесь нет намеренно: они описывают действие, а не
+/// цель, поэтому по ним нельзя понять, что должно быть после сбоя. Свести желаемое
+/// с фактическим — работа движка; он единственный, кто переживает и сон, и
+/// перезапуск приложения.
+public protocol EngineSession: Sendable {
+    /// Есть ли вообще с кем говорить. Дешёвая проверка без блокирующего ввода-вывода.
+    var isReachable: Bool { get }
 
-    /// Конфиг передаётся СОДЕРЖИМЫМ, а не путём: файлом владеет тот, кто запускает
-    /// backend. Иначе неизбежна гонка — одна сторона удаляет файл, который другая
-    /// ещё не успела открыть.
-    func start(config: Data, dnsServers: [String]) async throws -> TunnelStatus
-    func stop() async throws
-    /// Атомарный перезапуск. Нужен отдельной операцией: `stop` + `start` снимает и
-    /// заново накатывает system DNS override, из-за чего резолвер «моргает».
-    func restart(config: Data, dnsServers: [String]) async throws -> TunnelStatus
-    func status() async throws -> TunnelStatus
-    /// Поток состояний. Владелец процесса сообщает о переходах сам — включая те,
-    /// о которых его не спрашивали.
-    func events() -> AsyncStream<TunnelStatus>
+    /// Текущий снимок. Обычно достаточно потока, это — когда состояние нужно здесь и сейчас.
+    func snapshot() async throws(EngineError) -> EngineSnapshot
+
+    /// Задать желаемое состояние. Возвращается снимок сразу после принятия команды:
+    /// применение асинхронно, его ход виден в потоке. Поэтому у вызова нет длинных
+    /// таймаутов — ждать нечего.
+    @discardableResult
+    func setDesired(_ desired: DesiredTunnelState) async throws(EngineError) -> EngineSnapshot
+
+    /// Поток снимков. Первым приходит текущий, дальше — каждое изменение.
+    ///
+    /// `nil` означает потерю связи: состояние туннеля с этого момента НЕИЗВЕСТНО.
+    /// Это не то же самое, что «туннель снят», и путать их нельзя — снимок,
+    /// переживший исчезновение движка, давал экран с «Connected (pid 812)» и
+    /// «движок не установлен» одновременно.
+    ///
+    /// Поток не завершается: клиент переподключается сам.
+    func snapshots() -> AsyncStream<EngineSnapshot?>
 }
 
-/// Проверка сгенерированного конфига ДО запуска.
+/// Отказ при обращении к движку: либо не дозвонились, либо он отказал по существу.
 ///
-/// Схема backend'а меняется между версиями (`geoip` удалён в 1.12, `download_detour`
-/// устарел в 1.14), и пользователь редактирует её напрямую. Без предварительной
-/// проверки ошибка всплывала `FATAL`-ом в логе через десять секунд после Connect.
-public protocol ConfigValidating: Sendable {
-    /// Возвращает описание проблемы, либо nil если конфиг принят.
-    /// Принимает содержимое: временный файл, если он нужен проверяльщику, —
-    /// его собственная деталь.
-    func validate(config: Data) async -> String?
+/// Два случая различаются намеренно: «движка нет» лечится установкой, «движок
+/// отверг конфиг» — правкой профиля, и путать их в UI нельзя.
+public enum EngineError: Error, Equatable, Sendable {
+    case notInstalled
+    case unreachable(detail: String)
+    /// Ответ не разобрался — почти всегда несовпадение версий сборок.
+    case malformedResponse(detail: String)
+    case rejected(EngineFault)
+}
+
+/// Установка и удаление привилегированного движка.
+///
+/// Отдельно от `EngineSession`: говорить с движком и ставить его — разные права,
+/// разная цена и разные состояния отказа.
+public protocol EngineLifecycle: Sendable {
+    var isInstalled: Bool { get }
+    /// Установленный движок отличается от того, что лежит в бандле приложения.
+    /// После обновления .app это единственный признак, по которому видно, что демон
+    /// отстал: сам он о своей устарелости не знает.
+    ///
+    /// Асинхронно: сравнение читает файлы, и делать это на главном потоке при каждом
+    /// открытии настроек — значит подвесить интерфейс на время чтения бинаря backend'а.
+    func needsUpgrade() async -> Bool
+    func install() async throws(EngineInstallError)
+    func uninstall() async throws(EngineInstallError)
+    /// Перезапустить зависший демон. Отдельно от переустановки: это разные операции
+    /// с разной ценой, и туннель перезапуск переживает — движок подхватит его обратно.
+    func restart() async throws(EngineInstallError)
+}
+
+public enum EngineInstallError: Error, Equatable, Sendable {
+    case missingBundledResource(name: String)
+    case cancelledByUser
+    case privilegedCommandFailed(detail: String)
+    case engineDidNotStart
 }
 
 // MARK: - Хранилища
 
 public protocol ProfileRepository: Sendable {
-    func load() throws -> [Profile]
+    /// Возвращает и профили, и то, что прочитать не удалось: молча терять профиль
+    /// вместе со ссылкой на его секреты в Keychain — худший вариант.
+    func load() throws -> ProfileLoad
     func save(_ profile: Profile) throws
     func delete(id: UUID) throws
+}
+
+public struct ProfileLoad: Equatable, Sendable {
+    public var profiles: [Profile]
+    public var unreadable: [UnreadableProfile]
+
+    public init(profiles: [Profile], unreadable: [UnreadableProfile] = []) {
+        self.profiles = profiles
+        self.unreadable = unreadable
+    }
+}
+
+public struct UnreadableProfile: Equatable, Sendable {
+    public var fileName: String
+    public var reason: String
+
+    public init(fileName: String, reason: String) {
+        self.fileName = fileName
+        self.reason = reason
+    }
 }
 
 /// Секреты профиля. Отдельно от `ProfileRepository`, потому что у них разные
@@ -59,143 +121,124 @@ public protocol SecretStore: Sendable {
 }
 
 public protocol RulesRepository: Sendable {
-    func load() -> RoutingRules
+    func load() -> RulesLoad
     func save(_ rules: RoutingRules) throws
 }
 
-// MARK: - Конфиг
-
-/// Превращение профиля и правил в конфиг backend'а.
-///
-/// Домен не знает ни имён полей sing-box, ни того, что это вообще sing-box.
-public protocol ConfigRendering: Sendable {
-    func render(config: AwgConfig, rules: RoutingRules?, options: RenderOptions) throws -> Data
-    /// Разбор правил для валидации в редакторе.
-    func validate(rules: RoutingRules) -> RulesValidation
+/// Настройки пользователя. Порт, а не `UserDefaults` напрямую: иначе слой
+/// представления снова начинает знать про хранилище, и заявленное разделение
+/// перестаёт быть проверяемым — компилятор `UserDefaults.standard` не видит,
+/// он лежит в Foundation, которую импортируют все.
+public protocol Preferences: Sendable {
+    func activeProfileID() -> UUID?
+    func setActiveProfileID(_ id: UUID?)
+    /// Пользователь однажды отказался от установки движка — больше не предлагаем сами.
+    func engineInstallDeclined() -> Bool
+    func setEngineInstallDeclined(_ value: Bool)
 }
 
-/// То, что вычисляет слой сценариев и передаёт рендереру.
-public struct RenderOptions: Equatable, Sendable {
-    public var remoteDNSServer: String
-    public var cacheFilePath: String?
-    public var clashAPISecret: String?
-
-    public init(remoteDNSServer: String, cacheFilePath: String? = nil, clashAPISecret: String? = nil) {
-        self.remoteDNSServer = remoteDNSServer
-        self.cacheFilePath = cacheFilePath
-        self.clashAPISecret = clashAPISecret
-    }
-}
-
-// MARK: - Окружение
-
-/// Пути файловой системы.
-///
-/// Порт, а не набор констант, потому что те же пути знает helper — и раньше они были
-/// продублированы в двух модулях, которые собираются раздельно. Рассинхрон давал
-/// молчаливый отказ.
-public protocol RuntimePaths: Sendable {
-    /// Кеш backend'а (скачанные rule-set'ы). Путь в home пользователя — движок
-    /// пишет туда под root, но читаемость для GUI полезна при разборе проблем.
-    var backendCache: String { get }
-    var backendLog: String { get }
-}
-
-/// Генератор одноразовых секретов (Clash API). Порт — чтобы тесты были детерминированы.
-public protocol SecretGenerating: Sendable {
-    func newSecret() -> String
-}
-
-// MARK: - Порты, добавленные при разборе протечек слоёв
+// MARK: - Конфиги и правила
 
 /// Разбор `.conf`-файла AmneziaWG.
 public protocol ConfigParsing: Sendable {
-    /// Возвращает конфиг и предупреждения парсера (неподдерживаемые параметры и т.п.).
-    func parse(_ text: String) throws -> (config: AwgConfig, warnings: [String])
+    func parse(_ text: String) throws -> ParsedConfig
 }
+
+public struct ParsedConfig: Equatable, Sendable {
+    public var config: AwgConfig
+    /// Что парсер счёл нужным сообщить: неподдерживаемые параметры и подозрительные
+    /// значения. Без них часть `.conf` терялась бы молча.
+    public var warnings: [ConfigWarning]
+
+    public init(config: AwgConfig, warnings: [ConfigWarning]) {
+        self.config = config
+        self.warnings = warnings
+    }
+}
+
+/// Проверка пользовательских правил для редактора.
+///
+/// Та же самая проверка выполняется движком перед применением — здесь она нужна
+/// только чтобы подсветить ошибку сразу, не дожидаясь отказа. Доверять этой стороне
+/// нельзя: она за границей привилегий.
+public protocol RulesValidating: Sendable {
+    func validate(_ rules: RoutingRules) -> RulesValidation
+}
+
+public enum RulesValidation: Equatable, Sendable {
+    case ok
+    case rejected(SpecRejection)
+
+    public var isValid: Bool { self == .ok }
+}
+
+/// Готовые наборы правил, поставляемые с приложением.
+///
+/// Порт, потому что иначе слой представления лезет в `Bundle.main` — то есть на
+/// диск, чего он делать не должен.
+public protocol PresetCatalog: Sendable {
+    func presets() -> [RulesPreset]
+}
+
+/// Прочитанные правила вместе с тем, что потерялось при переводе старого файла.
+///
+/// Отдельный тип, потому что перевод бывает неполным, и «молча выбросил чужие
+/// правила» — худшее из возможных поведений: пользователь узнаёт об этом трафиком,
+/// ушедшим не туда.
+public struct RulesLoad: Equatable, Sendable {
+    public var rules: RoutingRules
+    public var migrationNotes: [String]
+
+    public init(rules: RoutingRules, migrationNotes: [String] = []) {
+        self.rules = rules
+        self.migrationNotes = migrationNotes
+    }
+}
+
+public struct RulesPreset: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var rules: RoutingRules
+
+    public init(id: String, name: String, rules: RoutingRules) {
+        self.id = id
+        self.name = name
+        self.rules = rules
+    }
+}
+
+// MARK: - Наблюдение
 
 /// Источник строк лога backend'а для UI.
 ///
 /// Следование за файлом и разовое чтение хвоста разделены намеренно: следить имеет
 /// смысл только пока backend пишет, а показать историю прошлой сессии нужно и при
-/// выключенном туннеле. Раньше это было одним бесконечным циклом, который опрашивал
-/// файл каждые 200 мс вне зависимости от того, есть ли кому в него писать.
+/// выключенном туннеле.
 public protocol LogSource: Sendable {
     /// Поток новых строк. Завершается при отмене задачи-потребителя.
     func follow() -> AsyncStream<String>
     /// Разовый снимок хвоста — история без подписки.
     func recentTail() -> [String]
-    /// Последняя строка FATAL из хвоста — причина падения вместо абстрактного «exited».
-    func lastFatal() -> String?
 }
 
-/// Состояние сетевого пути.
-public protocol NetworkMonitoring: Sendable {
-    /// true при переходе в satisfied, false при потере пути.
-    func pathUpdates() -> AsyncStream<Bool>
-    /// Дождаться пригодного пути. Возвращает false по таймауту.
-    func waitForPath(timeout: TimeInterval) async -> Bool
-}
-
-/// Засыпание и пробуждение машины.
-public enum PowerEvent: Sendable { case willSleep, didWake }
-
-public protocol PowerMonitoring: Sendable {
-    func events() -> AsyncStream<PowerEvent>
-}
-
-/// Есть ли вообще бинарь backend'а.
-public protocol BackendAvailability: Sendable {
-    var isBackendPresent: Bool { get }
-}
-
-/// Что известно о самом движке — для диагностики в UI.
-public struct EngineHealth: Equatable, Sendable {
-    public enum State: Equatable, Sendable {
-        case notInstalled
-        /// Сокет есть, но движок не отвечает — завис либо не поднялся.
-        case unreachable(String)
-        case running(pid: Int32, uptime: Int, version: Int)
-        /// Версия протокола не совпала: нужен апгрейд.
-        case incompatible(String)
-    }
-    public let state: State
-
-    public init(state: State) { self.state = state }
-}
-
-/// Диагностика и перезапуск движка.
-///
-/// Отдельно от установки: «переустановить демон» и «перезапустить зависший» —
-/// разные операции с разной ценой. Полное удаление остаётся за `EngineInstalling`.
-public protocol EngineControlling: Sendable {
-    func health() async -> EngineHealth
-    /// Перезапуск через launchd. Требует прав администратора.
-    func restart() async throws
-}
-
-/// Установка привилегированного движка.
-public protocol EngineInstalling: Sendable {
-    var isInstalled: Bool { get }
-    func install() async throws
-    func uninstall() async throws
-    func installOnFirstLaunchIfNeeded() async
-    /// Пользователь однажды отказался от установки — больше не предлагаем сами.
-    /// Явное нажатие Enable этот отказ снимает.
-    var userDeclined: Bool { get nonmutating set }
-}
-
-/// Телеметрия активного соединения.
 public struct TrafficSample: Equatable, Sendable {
     public let up: UInt64
     public let down: UInt64
+
     public init(up: UInt64, down: UInt64) {
         self.up = up
         self.down = down
     }
 }
 
+/// Телеметрия активного соединения.
+///
+/// Адрес и секрет приходят параметром, а не берутся из общего состояния: их выдаёт
+/// движок в снимке, вместе с фактом «туннель поднят». Раньше секрет генерировало
+/// приложение заранее и хранило в общем объекте — при неудачном применении конфига
+/// оно оставалось с секретом, которого backend никогда не видел, и телеметрия молча
+/// умирала до следующего переподключения.
 public protocol TelemetrySource: Sendable {
-    func traffic() -> AsyncStream<TrafficSample>
+    func traffic(endpoint: TelemetryEndpoint) -> AsyncStream<TrafficSample>
     func externalIP() async -> String?
 }

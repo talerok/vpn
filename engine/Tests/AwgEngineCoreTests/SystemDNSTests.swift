@@ -187,6 +187,22 @@ final class SystemDNSTests: XCTestCase {
         XCTAssertFalse(backupExists, "успешное восстановление снимает резерв")
     }
 
+    func testRefusedRemovalIsNotMistakenForASuccessfulRestore() async throws {
+        // Вторая половина того же инцидента, и более ходовая: когда DNS приходил
+        // от DHCP (обычный случай), восстановление идёт через `remove`, а не через
+        // `set`. `scutil` печатает «Permission denied» и выходит с кодом 0 —
+        // без сверки чтением отказ выглядел удачей, резерв удалялся, а
+        // VPN-резолвер оставался в системе до перезагрузки. Следующая подмена
+        // запоминала его как «исходный».
+        try await dns.apply(servers: ["1.1.1.1"])   // DNS приходил от DHCP
+
+        scutil.refusedKeys = [key(service)]
+        await dns.restore()
+
+        XCTAssertEqual(scutil.entry(service)?.servers, ["1.1.1.1"], "ключ никуда не делся")
+        XCTAssertTrue(backupExists, "резерв нужен для следующей попытки")
+    }
+
     func testRestoreKeepsDomainsWhenOnlyDomainsWereConfigured() async throws {
         // `remove` снёс бы словарь целиком вместе с доменами — этот подслучай
         // однажды уже стоил пользователю коротких имён в локальной сети.

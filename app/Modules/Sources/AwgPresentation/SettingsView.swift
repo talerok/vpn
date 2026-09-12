@@ -3,7 +3,6 @@ import AwgDomain
 
 public struct SettingsView: View {
 
-    @EnvironmentObject var tunnel: TunnelStore
     @EnvironmentObject var engine: EngineStore
 
     public init() {}
@@ -14,15 +13,13 @@ public struct SettingsView: View {
                 LabeledContent("Status") {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(engine.health.state.isHealthy ? Color.green
-                                  : engine.isInstalled ? .red : .secondary)
+                            .fill(indicatorColor)
                             .frame(width: 8, height: 8)
-                        Text(engine.health.state.title)
-                            .foregroundStyle(engine.health.state.isHealthy ? .green : .primary)
+                        Text(EngineText.label(engine.health))
                     }
                 }
 
-                if let detail = engine.health.state.detail {
+                if let detail = EngineText.detail(engine.health) {
                     LabeledContent("Details") {
                         Text(detail)
                             .font(.system(.caption, design: .monospaced))
@@ -33,15 +30,13 @@ public struct SettingsView: View {
 
                 HStack {
                     if engine.isInstalled {
-                        // Перезапуск, а не «убить»: движок выходит чисто, а KeepAlive
-                        // поднимает его только после падения — после простой остановки
-                        // приложение осталось бы без движка до переустановки.
                         Button("Restart engine") { Task { await engine.restart() } }
                             .disabled(engine.isBusy)
-                            .help("Перезапустить демон через launchd. Туннель переживёт: движок подхватит его обратно.")
+                            .help("Restart the daemon through launchd. The tunnel survives: "
+                                  + "the engine picks it back up.")
 
                         Button("Remove engine", role: .destructive) {
-                            Task { await removeEngine() }
+                            Task { await engine.uninstall() }
                         }
                         .disabled(engine.isBusy)
                     } else {
@@ -55,20 +50,21 @@ public struct SettingsView: View {
                 }
 
                 if let error = engine.lastError {
-                    Text(error)
+                    Text(EngineText.describe(error))
                         .font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
             } header: {
                 Text("Engine")
             } footer: {
                 Text("""
-                Движок — привилегированный демон, который владеет процессом backend'а \
-                и системным DNS. Он работает постоянно, независимо от приложения, \
-                и подхватывает туннель обратно после собственного перезапуска.
+                The engine is a privileged daemon that owns the backend process, the \
+                system DNS override and the desired state of the tunnel. It runs \
+                independently of this app, reconnects after sleep and network changes, \
+                and picks the tunnel back up after its own restart.
 
-                Установка запрашивает пароль администратора один раз. Удаление снимает \
-                демон целиком: автоматическое переподключение после сна и смены сети \
-                перестанет работать.
+                Installing asks for an administrator password once. Removing it takes \
+                the daemon away completely: the tunnel stops and does not come back on \
+                its own.
                 """)
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -79,10 +75,12 @@ public struct SettingsView: View {
         .task { await engine.refresh() }
     }
 
-    /// Удаление демона при живом туннеле оставило бы root-процесс с подменённым
-    /// системным DNS и без способа его снять из приложения.
-    private func removeEngine() async {
-        if tunnel.status.isRunning { await tunnel.disconnect() }
-        await engine.uninstall()
+    private var indicatorColor: Color {
+        switch engine.health {
+        case .running:      .green
+        case .outdated:     .orange
+        case .notInstalled: .secondary
+        default:            .red
+        }
     }
 }

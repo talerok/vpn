@@ -1,43 +1,49 @@
 {
-  "rules": [
-    { "action": "sniff" },
-    { "protocol": "dns", "action": "hijack-dns" },
-    { "ip_is_private": true, "outbound": "direct" },
-    { "rule_set": ["geoip-ru", "geosite-yandex", "geosite-mailru", "geosite-vk"], "outbound": "direct" }
-  ],
-  "rule_set": [
+  "fallback" : "vpn",
+  "ruleSets" : [
     {
-      "type": "remote",
-      "tag": "geoip-ru",
-      "format": "binary",
-      "url": "https://github.com/SagerNet/sing-geoip/raw/rule-set/geoip-ru.srs",
-      "http_client": { "domain_resolver": { "server": "local" } },
-      "update_interval": "7d"
+      "tag" : "geoip-ru",
+      "updateIntervalDays" : 7,
+      "url" : "https://github.com/SagerNet/sing-geoip/raw/rule-set/geoip-ru.srs"
     },
     {
-      "type": "remote",
-      "tag": "geosite-yandex",
-      "format": "binary",
-      "url": "https://github.com/SagerNet/sing-geosite/raw/rule-set/geosite-yandex.srs",
-      "http_client": { "domain_resolver": { "server": "local" } },
-      "update_interval": "7d"
+      "tag" : "geosite-yandex",
+      "updateIntervalDays" : 7,
+      "url" : "https://github.com/SagerNet/sing-geosite/raw/rule-set/geosite-yandex.srs"
     },
     {
-      "type": "remote",
-      "tag": "geosite-mailru",
-      "format": "binary",
-      "url": "https://github.com/SagerNet/sing-geosite/raw/rule-set/geosite-mailru.srs",
-      "http_client": { "domain_resolver": { "server": "local" } },
-      "update_interval": "7d"
+      "tag" : "geosite-mailru",
+      "updateIntervalDays" : 7,
+      "url" : "https://github.com/SagerNet/sing-geosite/raw/rule-set/geosite-mailru.srs"
     },
     {
-      "type": "remote",
-      "tag": "geosite-vk",
-      "format": "binary",
-      "url": "https://github.com/SagerNet/sing-geosite/raw/rule-set/geosite-vk.srs",
-      "http_client": { "domain_resolver": { "server": "local" } },
-      "update_interval": "7d"
+      "tag" : "geosite-vk",
+      "updateIntervalDays" : 7,
+      "url" : "https://github.com/SagerNet/sing-geosite/raw/rule-set/geosite-vk.srs"
     }
   ],
-  "final": "vpn"
+  "rules" : [
+    {
+      "matchers" : [
+        {
+          "kind" : "privateAddress"
+        }
+      ],
+      "decision" : "direct"
+    },
+    {
+      "matchers" : [
+        {
+          "values" : [
+            "geoip-ru",
+            "geosite-yandex",
+            "geosite-mailru",
+            "geosite-vk"
+          ],
+          "kind" : "ruleSet"
+        }
+      ],
+      "decision" : "direct"
+    }
+  ]
 }

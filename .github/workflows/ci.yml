@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Тесты не требуют ни root, ни сети, ни установленного демона: ровно ради этого
+    # у движка есть порты, а у машины системного DNS — подставной исполнитель команд.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: swift --version
+
+      - name: Test shared
+        run: swift test --package-path shared
+
+      - name: Test engine
+        run: swift test --package-path engine
+
+      - name: Test app modules
+        run: swift test --package-path app/Modules
+
+  build:
+    # Полная сборка приложения: она требует Go для backend'а и xcodegen, поэтому
+    # держится отдельной задачей — падение сборки и падение тестов надо различать.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Build backend (amnezia-box)
+        run: backend/build.sh
+
+      - name: Build engine
+        run: engine/build.sh
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd app && xcodegen generate
+
+      - name: Build app
+        run: |
+          xcodebuild -project app/AwgRoute.xcodeproj \
+            -scheme AwgRoute \
+            -configuration Release \
+            -derivedDataPath app/build-ci \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      # Ресурсы помечены optional, иначе первичная генерация проекта невозможна до
+      # первой сборки backend'а. Значит сборка молча пройдёт и без них, а
+      # отсутствие всплывёт у пользователя как «в бандле нет нужного файла».
+      - name: Check the bundle has everything the installer needs
+        run: |
+          set -eu
+          app="app/build-ci/Build/Products/Release/AwgRoute.app"
+          for path in \
+            "Contents/Resources/amnezia-box" \
+            "Contents/Library/LaunchServices/awgroute-engine" \
+            "Contents/Resources/dev.awgroute.engine.plist.template" \
+            "Contents/Resources/rule-presets/ru-routing.json"; do
+            test -e "$app/$path" || { echo "в бандле нет $path"; exit 1; }
+          done
+          echo "бандл укомплектован"

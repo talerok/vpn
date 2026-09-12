@@ -1,19 +1,31 @@
 {
-  "rules": [
-    { "action": "sniff" },
-    { "protocol": "dns", "action": "hijack-dns" },
-    { "ip_is_private": true, "outbound": "direct" },
-    { "rule_set": ["geosite-category-ads-all"], "action": "reject" }
-  ],
-  "rule_set": [
+  "fallback" : "vpn",
+  "rules" : [
     {
-      "type": "remote",
-      "tag": "geosite-category-ads-all",
-      "format": "binary",
-      "url": "https://github.com/SagerNet/sing-geosite/raw/rule-set/geosite-category-ads-all.srs",
-      "http_client": { "domain_resolver": { "server": "local" } },
-      "update_interval": "7d"
+      "decision" : "direct",
+      "matchers" : [
+        {
+          "kind" : "privateAddress"
+        }
+      ]
+    },
+    {
+      "decision" : "reject",
+      "matchers" : [
+        {
+          "values" : [
+            "geosite-category-ads-all"
+          ],
+          "kind" : "ruleSet"
+        }
+      ]
     }
   ],
-  "final": "vpn"
+  "ruleSets" : [
+    {
+      "tag" : "geosite-category-ads-all",
+      "url" : "https://github.com/SagerNet/sing-geosite/raw/rule-set/geosite-category-ads-all.srs",
+      "updateIntervalDays" : 7
+    }
+  ]
 }

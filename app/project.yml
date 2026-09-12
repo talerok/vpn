@@ -7,7 +7,7 @@ options:
 
 settings:
   base:
-    SWIFT_VERSION: "5.9"
+    SWIFT_VERSION: "6.0"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"          # ad-hoc
@@ -35,11 +35,15 @@ targets:
       - path: ../resources/rule-presets
         type: folder
         buildPhase: resources
-      # amnezia-box backend → AwgRoute.app/Contents/Resources/amnezia-box.
-      # Без этого Paths.backendBinary() возвращает nil для bundle-сборки запущенной
-      # вне репозитория (например из /Applications/), и UI показывает "Backend missing".
-      # optional:true — разрешает первичную генерацию проекта до того как backend/build.sh
-      # отработал (xcodegen иначе ругнётся на отсутствующий файл).
+      # amnezia-box → AwgRoute.app/Contents/Resources/amnezia-box.
+      #
+      # Отсюда установщик копирует его в /Library/PrivilegedHelperTools/ — то есть в
+      # каталог, доступный на запись только root. Запускать backend прямо из бандла
+      # нельзя: этот путь доступен администратору, а в ~/Applications и обычному
+      # пользователю, и подменой файла можно было заставить root выполнить что угодно.
+      #
+      # optional:true — разрешает первичную генерацию проекта до того, как
+      # backend/build.sh отработал.
       - path: ../backend/amnezia-box
         optional: true
         buildPhase: resources
@@ -87,6 +91,8 @@ targets:
         product: AwgInfrastructure
       - package: AwgApp
         product: AwgPresentation
+      - package: AwgApp
+        product: AwgComposition
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.awgroute.app

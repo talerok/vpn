@@ -304,33 +304,87 @@ actor BackendProcess: BackendRunning {
         return Self.openOwnedLog(name: name, in: directoryFD, ownerUID: ownerUID, log: log)
     }
 
-    /// Каталог лога: открывается без следования по ссылкам и проверяется по
-    /// дескриптору. Если его нет — создаём и назначаем владельца тоже по
-    /// дескриптору: `chown` по пути пошёл бы по симлинку, подставленному между
-    /// созданием и вызовом.
+    /// Каталог лога: путь проходится по одному компоненту, каждый проверяется по
+    /// дескриптору, и только последний может быть создан.
+    ///
+    /// Открытия целиком по пути недостаточно, и это не теория. `O_NOFOLLOW`
+    /// проверяет ровно последний компонент — промежуточные ядро разворачивает
+    /// молча, а промежуточные здесь пользовательские: `~/Library/Logs`
+    /// принадлежит пользователю. Заменив его симлинком на `/Library/LaunchDaemons`,
+    /// пользователь получал `ENOENT` на открытии, следом наш `mkdir` создавал
+    /// каталог ВНУТРИ root-only дерева, а `fchown` отдавал этот каталог ему.
+    ///
+    /// Поэтому: `openat` на каждый компонент с `O_NOFOLLOW`, владелец каждого —
+    /// root или владелец, и `mkdirat` относительно проверенного родителя.
+    ///
+    /// Единственное послабление — симлинк, принадлежащий root: создать такой в
+    /// root-овом каталоге может только root, и без него не открыть даже `/tmp`
+    /// (на macOS это ссылка на `/private/tmp`).
     static func openOwnerDirectory(_ path: String, ownerUID: uid_t, log: Logging) -> Int32? {
-        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-        var fd = open(path, flags)
-        if fd < 0, errno == ENOENT {
-            guard mkdir(path, 0o700) == 0 || errno == EEXIST else {
-                log.warn("cannot create the log directory \(path): \(String(cString: strerror(errno)))")
+        let components = path.split(separator: "/").map(String.init)
+        guard path.hasPrefix("/"), !components.isEmpty else {
+            log.warn("refusing a relative log directory: \(path)")
+            return nil
+        }
+
+        var parent = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard parent >= 0 else { return nil }
+
+        for (index, component) in components.enumerated() {
+            guard component != "." && component != ".." else {
+                log.warn("refusing a log directory with a relative component: \(path)")
+                close(parent)
                 return nil
             }
-            fd = open(path, flags)
-            guard fd >= 0 else { return nil }
-            fchown(fd, ownerUID, 20)
-            return fd
+            let isLast = index == components.count - 1
+            var next = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+
+            if next < 0 {
+                // Разбираемся по типу файла, а не по коду ошибки: на симлинк
+                // `O_DIRECTORY|O_NOFOLLOW` отвечает ENOTDIR, а не ELOOP —
+                // снято запуском на macOS 25.4, 2026-09-12.
+                var entry = stat()
+                if fstatat(parent, component, &entry, AT_SYMLINK_NOFOLLOW) == 0 {
+                    guard (entry.st_mode & S_IFMT) == S_IFLNK, entry.st_uid == 0 else {
+                        log.warn("refusing to walk \(component) of the log directory")
+                        close(parent)
+                        return nil
+                    }
+                    // Симлинк, положенный root'ом: в root-овом каталоге больше
+                    // некому. Без этого не открыть даже `/tmp` — на macOS это
+                    // ссылка на `/private/tmp`.
+                    next = openat(parent, component, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                } else if errno == ENOENT, isLast {
+                    // Создаём только последний компонент и только относительно уже
+                    // проверенного родителя: между `mkdir` по пути и открытием путь
+                    // подменяется, относительно дескриптора — нет.
+                    guard mkdirat(parent, component, 0o700) == 0 || errno == EEXIST else {
+                        log.warn("cannot create the log directory \(path): \(String(cString: strerror(errno)))")
+                        close(parent)
+                        return nil
+                    }
+                    next = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    if next >= 0 { fchown(next, ownerUID, 20) }
+                }
+            }
+
+            close(parent)
+            guard next >= 0 else {
+                log.warn("cannot open \(component) of the log directory safely (errno=\(errno))")
+                return nil
+            }
+
+            var info = stat()
+            guard fstat(next, &info) == 0,
+                  (info.st_mode & S_IFMT) == S_IFDIR,
+                  info.st_uid == 0 || info.st_uid == ownerUID else {
+                log.warn("refusing a log directory component owned by a third party: \(component)")
+                close(next)
+                return nil
+            }
+            parent = next
         }
-        guard fd >= 0 else {
-            log.warn("cannot open the log directory \(path) safely (errno=\(errno))")
-            return nil
-        }
-        var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
-            close(fd)
-            return nil
-        }
-        return fd
+        return parent
     }
 
     /// Файл лога внутри уже проверенного каталога.

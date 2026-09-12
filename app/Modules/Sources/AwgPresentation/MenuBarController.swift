@@ -32,7 +32,7 @@ public final class MenuBarController: ObservableObject {
         rebuildMenu()
         updateIcon()
 
-        tunnel.$status
+        tunnel.$snapshot
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateIcon(); self?.rebuildMenu() }
             .store(in: &cancellables)
@@ -49,24 +49,24 @@ public final class MenuBarController: ObservableObject {
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "AwgRoute status")?
             .withSymbolConfiguration(cfg)
         image?.isTemplate = false
-        let tinted = image?.tinted(with: color(for: tunnel.status))
+        let tinted = image?.tinted(with: color(for: tunnel.phase))
         item.button?.image = tinted
-        item.button?.toolTip = "AwgRoute — \(tunnel.status.label)"
+        item.button?.toolTip = "AwgRoute — \(EngineText.label(tunnel.phase))"
     }
 
-    private func color(for status: TunnelStatus) -> NSColor {
-        switch status {
-        case .stopped:           return .systemGray
-        case .starting, .stopping: return .systemYellow
-        case .running:             return .systemGreen
-        case .failed:              return .systemRed
+    private func color(for phase: TunnelPhase) -> NSColor {
+        switch phase {
+        case .down:                       .systemGray
+        case .activating, .deactivating:  .systemYellow
+        case .up:                         .systemGreen
+        case .failed:                     .systemRed
         }
     }
 
     private func rebuildMenu() {
         guard let item = statusItem, let tunnel else { return }
         let menu = NSMenu()
-        menu.addItem(.disabled("AwgRoute — \(tunnel.status.label)"))
+        menu.addItem(.disabled("AwgRoute — \(EngineText.label(tunnel.phase))"))
         if let active = profiles?.activeProfile {
             menu.addItem(.disabled("Profile: \(active.name)"))
         } else {
@@ -91,24 +91,24 @@ public final class MenuBarController: ObservableObject {
         item.menu = menu
     }
 
+    /// Заголовок отражает ЖЕЛАЕМОЕ состояние, а не фактическое: пока движок
+    /// переподключается после сбоя, «Disconnect» остаётся осмысленным действием,
+    /// а «Connect» — нет.
     private func toggleTitle() -> String {
         guard let tunnel else { return "Connect" }
-        switch tunnel.status {
-        case .running:   return "Disconnect"
-        case .starting:  return "Connecting…"
-        case .stopping:  return "Stopping…"
-        default:         return "Connect"
-        }
+        return tunnel.desired.isUp ? "Disconnect" : "Connect"
     }
+
     private func canToggle() -> Bool {
-        guard let tunnel, tunnel.backendAvailable, !tunnel.status.isTransitioning else { return false }
-        return profiles?.activeProfile != nil
+        guard let tunnel, tunnel.isEngineAvailable, !tunnel.isBusy,
+              !tunnel.phase.isTransitioning else { return false }
+        return tunnel.desired.isUp || profiles?.activeProfile != nil
     }
 
     @objc private func toggleConnect() {
         guard let tunnel, let profiles else { return }
         Task {
-            if tunnel.status.isRunning { await tunnel.disconnect() }
+            if tunnel.desired.isUp { await tunnel.disconnect() }
             else { await tunnel.connect(profile: profiles.activeProfile) }
         }
     }
@@ -136,8 +136,8 @@ private extension NSMenuItem {
 }
 
 private extension NSImage {
-    /// Перекрасить SF-symbol в нужный цвет.
-    public func tinted(with color: NSColor) -> NSImage {
+    /// Перекрасить SF-символ в нужный цвет.
+    func tinted(with color: NSColor) -> NSImage {
         let result = NSImage(size: size, flipped: false) { rect in
             self.draw(in: rect)
             color.setFill()

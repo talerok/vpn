@@ -7,88 +7,94 @@ import AwgConfig
 /// Корень композиции — единственное место, где конкретные реализации встречаются
 /// с портами домена.
 ///
-/// Всё остальное приложение видит только протоколы: `Presentation` не знает про
-/// Keychain, файлы и сокеты, `AwgDomain` не знает вообще ни о чём внешнем. Заменить
-/// helper, backend или хранилище можно правкой одного этого файла.
+/// Живёт в собственном модуле, а не в Xcode-таргете приложения. Раньше он не
+/// входил ни в один пакет SwiftPM: `swift build` его не компилировал вовсе, и
+/// единственная точка, где презентация встречается с инфраструктурой, проверялась
+/// только полной сборкой приложения.
+///
+/// Стало заметно короче, и это главный признак того, что перестройка удалась.
+/// Раньше здесь же собирался супервизор, который переводил системные события в
+/// команды туннеля, и проводка телеметрии к состоянию. И то и другое было политикой,
+/// то есть решением «что делать, когда», — а политика переехала в движок, который
+/// один переживает и сон, и закрытие окна.
 @MainActor
-final class AppContainer {
+public final class AppContainer {
 
-    let profiles: ProfileStore
-    let rules: RulesStore
-    let tunnel: TunnelStore
-    let logs: LogViewModel
-    let telemetry: Telemetry
-    let supervisor: TunnelSupervisor
-    let engine: EngineStore
-    let installer: EngineInstalling
+    public let profiles: ProfileStore
+    public let rules: RulesStore
+    public let tunnel: TunnelStore
+    public let logs: LogViewModel
+    public let telemetry: Telemetry
+    public let engine: EngineStore
 
-    private let paths = AppPaths.shared
+    public init() {
+        let paths = AppPaths.shared
+        // До перехода на движок собранный конфиг с распакованным приватным ключом
+        // лежал в пользовательском Caches. Удалять его стало некому — убираем сами.
+        paths.removeLegacyCache()
 
-    init() {
+        let preferences = UserDefaultsPreferences()
+
         // ── Адаптеры ──
         let secrets = KeychainSecretStore()
-        let renderer = SingBoxConfigRenderer()
-        let gateway = EngineTunnelGateway()
-        let rulesRepo = FileRulesRepository(file: paths.rulesFile)
-        let profileRepo = FileProfileRepository(directory: paths.profilesDir)
-        let logSource = FileLogSource(fileURL: paths.backendLogURL)
-        let network = SystemNetworkMonitor()
-        let clashSecrets = ClashSecretProvider()
-        let installer = SystemEngineInstaller()
-
-        // ── Сценарии ──
-        let build = BuildTunnelConfig(
-            renderer: renderer,
-            validator: BackendConfigValidator(),
-            materialize: MaterializeProfile(secrets: secrets),
-            // Сценарий читает СОХРАНЁННЫЕ правила, а не текст из редактора:
-            // домену незачем знать про несохранённые правки.
-            rules: rulesRepo,
-            paths: paths,
-            secretGenerator: clashSecrets
-        )
-        let connect = ConnectTunnel(build: build, gateway: gateway)
-        let disconnect = DisconnectTunnel(gateway: gateway)
+        let session = EngineSessionClient()
+        let lifecycle = SystemEngineInstaller(preferences: preferences)
+        let profileRepository = FileProfileRepository(directory: paths.profilesDir)
+        let rulesRepository = FileRulesRepository(file: paths.rulesFile)
+        // Та же проверка правил, что применит движок: расхождение «редактор принял,
+        // движок отверг» было бы худшим из вариантов.
+        let rulesValidator = SanitizingRulesValidator()
 
         // ── Наблюдаемое состояние ──
-        self.installer = installer
-        self.engine = EngineStore(control: EngineControl(), installer: installer)
-        self.telemetry = Telemetry(source: ClashAPI(secrets: clashSecrets))
-        self.rules = RulesStore(repository: rulesRepo, renderer: renderer)
-        self.profiles = ProfileStore(
-            repository: profileRepo,
-            importProfile: ImportProfile(parser: AwgConfigParserAdapter(),
-                                         repository: profileRepo, secrets: secrets),
-            deleteProfile: DeleteProfile(repository: profileRepo, secrets: secrets)
+        // Профили нужны туннелю только для переприменения подхваченного
+        // соединения, поэтому создаются раньше и передаются замыканием.
+        let profileStore = ProfileStore(
+            repository: profileRepository,
+            importProfile: ImportProfile(parser: AwgConfigFileParser(),
+                                         repository: profileRepository,
+                                         secrets: secrets),
+            deleteProfile: DeleteProfile(repository: profileRepository, secrets: secrets),
+            preferences: preferences
         )
+        self.profiles = profileStore
+
         let tunnel = TunnelStore(
-            gateway: gateway,
-            connect: connect,
-            disconnect: disconnect,
-            availability: BundledBackendAvailability()
+            session: session,
+            buildSpec: BuildTunnelSpec(materialize: MaterializeProfile(secrets: secrets),
+                                       // Сценарий читает СОХРАНЁННЫЕ правила, а не текст
+                                       // из редактора: домену незачем знать про
+                                       // несохранённые правки.
+                                       rules: rulesRepository,
+                                       validator: rulesValidator),
+            activeProfile: { [weak profileStore] in profileStore?.activeProfile }
         )
         self.tunnel = tunnel
+
+        self.engine = EngineStore(session: session, lifecycle: lifecycle, preferences: preferences)
+
+        self.rules = RulesStore(repository: rulesRepository,
+                                validator: rulesValidator,
+                                catalog: BundledPresetCatalog())
 
         // Панель логов сама решает, когда следить за файлом: пока туннель поднят,
         // плюс пауза на предсмертный залп backend'а. Правило целиком внутри неё,
         // здесь только связывание.
         self.logs = LogViewModel(
-            source: logSource,
-            fileURL: paths.backendLogURL,
-            statusUpdates: { [weak tunnel] in tunnel?.statusUpdates() ?? AsyncStream { $0.finish() } }
+            source: FileLogSource(fileURL: paths.backendLog),
+            fileURL: paths.backendLog,
+            phaseUpdates: { [weak tunnel] in tunnel?.phaseUpdates() ?? .finished }
         )
 
-        self.supervisor = TunnelSupervisor(
-            tunnel: tunnel,
-            profiles: profiles,
-            reconnect: ReconnectTunnel(
-                connect: connect,
-                network: network,
-                status: { [weak tunnel] in await tunnel?.status ?? .stopped }
-            ),
-            network: network,
-            power: SystemPowerMonitor(),
-            engine: installer
+        self.telemetry = Telemetry(
+            source: ClashAPI(),
+            links: { [weak tunnel] in tunnel?.telemetryUpdates() ?? .finished }
         )
+    }
+}
+
+private extension AsyncStream {
+    /// Пустой поток для случая, когда источника уже нет.
+    static var finished: AsyncStream<Element> {
+        AsyncStream { $0.finish() }
     }
 }

@@ -2,10 +2,9 @@ import Foundation
 
 /// Импорт `.conf` в профиль.
 ///
-/// Раньше эта логика жила в UI-слое: `ProfileStore` сам звал парсер, сам раскладывал
-/// секреты и сам делал откат через `defer`. То есть Presentation знал про адаптер
-/// конфигов, а самая аккуратная часть импорта — откат записей Keychain при сбое —
-/// не была покрыта ничем.
+/// Разбор, раскладка секретов и откат при сбое — здесь, а не в слое представления:
+/// самая аккуратная часть импорта (откат записей Keychain при ошибке) не должна
+/// зависеть от того, какой экран её вызвал.
 public struct ImportProfile: Sendable {
     private let parser: ConfigParsing
     private let repository: ProfileRepository
@@ -27,29 +26,28 @@ public struct ImportProfile: Sendable {
         self.newID = newID
     }
 
-    public struct Result: Sendable {
+    public struct Result: Equatable, Sendable {
         public let profile: Profile
-        /// Предупреждения парсера: неподдерживаемые параметры, подозрительные значения.
         /// Показываются пользователю — иначе часть его `.conf` теряется молча.
-        public let warnings: [String]
+        public let warnings: [ConfigWarning]
     }
 
     public func callAsFunction(confText: String, name: String) throws -> Result {
-        let (parsed, warnings) = try parser.parse(confText)
+        let parsed = try parser.parse(confText)
         let id = newID()
 
         // Любая ошибка до конца — откат, чтобы не остались «сироты» в Keychain.
         var success = false
-        defer { if !success { secrets.deleteAll(profileID: id, peerCount: parsed.peers.count) } }
+        defer { if !success { secrets.deleteAll(profileID: id, peerCount: parsed.config.peers.count) } }
 
-        try secrets.setPrivateKey(parsed.interface.privateKey, profileID: id)
-        for (i, peer) in parsed.peers.enumerated() {
+        try secrets.setPrivateKey(parsed.config.interface.privateKey, profileID: id)
+        for (i, peer) in parsed.config.peers.enumerated() {
             if let psk = peer.presharedKey, !psk.isEmpty {
                 try secrets.setPresharedKey(psk, profileID: id, peerIndex: i)
             }
         }
 
-        var stripped = parsed
+        var stripped = parsed.config
         stripped.interface.privateKey = Profile.secretPlaceholder
         for i in stripped.peers.indices where !(stripped.peers[i].presharedKey ?? "").isEmpty {
             stripped.peers[i].presharedKey = Profile.secretPlaceholder
@@ -58,7 +56,7 @@ public struct ImportProfile: Sendable {
         let profile = Profile(id: id, name: name, createdAt: now(), config: stripped)
         try repository.save(profile)
         success = true
-        return Result(profile: profile, warnings: warnings)
+        return Result(profile: profile, warnings: parsed.warnings)
     }
 }
 

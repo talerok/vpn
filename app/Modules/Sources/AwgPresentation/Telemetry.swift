@@ -15,13 +15,33 @@ public final class Telemetry: ObservableObject {
     private var ipTask: Task<Void, Never>? = nil
     private var uptimeTimer: Task<Void, Never>? = nil
     private let source: TelemetrySource
+    private var link: TunnelStore.TelemetryLink?
 
-    public init(source: TelemetrySource) {
+    private var lifecycleTask: Task<Void, Never>?
+
+    /// Телеметрия включается и выключается сама, по потоку точек подключения.
+    ///
+    /// Раньше её включала отдельная проводка в делегате приложения, подписанная на
+    /// состояние туннеля: «когда» и «чем» жили в разных местах, и секрет — в третьем.
+    public init(source: TelemetrySource,
+                links: @escaping @Sendable () -> AsyncStream<TunnelStore.TelemetryLink?>) {
         self.source = source
+        lifecycleTask = Task { [weak self] in
+            for await link in links() {
+                guard let self else { return }
+                if let link { self.start(link) } else { self.stop() }
+            }
+        }
     }
 
-    public func start() {
-        connectedAt = Date()
+    deinit { lifecycleTask?.cancel() }
+
+    private func start(_ link: TunnelStore.TelemetryLink) {
+        guard self.link != link else { return }
+        self.link = link
+        // Отсчёт от момента, который сообщил движок, а не от того, когда мы
+        // об этом узнали.
+        connectedAt = link.since
         uptime = 0
         externalIP = nil
         startUptimeTimer()
@@ -30,10 +50,11 @@ public final class Telemetry: ObservableObject {
         refreshExternalIP(initialDelay: 4)
     }
 
-    public func stop() {
+    private func stop() {
         trafficTask?.cancel(); trafficTask = nil
         ipTask?.cancel(); ipTask = nil
         uptimeTimer?.cancel(); uptimeTimer = nil
+        link = nil
         connectedAt = nil
         upBps = 0; downBps = 0
         externalIP = nil
@@ -54,7 +75,8 @@ public final class Telemetry: ObservableObject {
     }
     private func startTrafficStream() {
         trafficTask?.cancel()
-        let stream = source.traffic()
+        guard let link else { return }
+        let stream = source.traffic(endpoint: link.endpoint)
         trafficTask = Task { [weak self] in
             for await sample in stream {
                 self?.upBps = sample.up

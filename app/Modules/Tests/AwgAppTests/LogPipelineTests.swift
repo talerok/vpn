@@ -5,9 +5,8 @@ import AwgDomain
 
 /// Проверка того, что строки лога реально доезжают до UI.
 ///
-/// Регрессия: при разделении `BackendController` подписка `LogViewModel` потеряла
-/// вызывающего — `TunnelStore` дёргал `LogSource.start()` (это только ротация),
-/// а поток строк никто не читал. Панель логов оставалась пустой.
+/// Регрессия: подписка `LogViewModel` однажды потеряла вызывающего — поток строк
+/// никто не читал, и панель логов оставалась пустой.
 final class LogPipelineTests: XCTestCase {
 
     private var file: URL!
@@ -49,12 +48,38 @@ final class LogPipelineTests: XCTestCase {
         task.cancel()
     }
 
+    func testTailerSurvivesTruncationInPlace() async throws {
+        // Усечение не меняет inode, и переоткрытие по нему не срабатывает: чтение
+        // навсегда упирается за конец файла. Панель логов при этом мертва до
+        // перезапуска приложения, а усекают лог и logrotate, и сам backend.
+        let source = FileLogSource(fileURL: file)
+        let received = expectation(description: "строка после усечения доехала")
+        let stream = source.follow()
+        let task = Task {
+            for await line in stream where line.contains("after") {
+                received.fulfill()
+                return
+            }
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        try append("before truncation")
+        try await Task.sleep(for: .milliseconds(400))
+
+        // Усекаем на месте: тот же файл, тот же inode, нулевая длина.
+        try Data().write(to: file)
+        try await Task.sleep(for: .milliseconds(400))
+        try append("after truncation")
+
+        await fulfillment(of: [received], timeout: 5)
+        task.cancel()
+    }
+
     @MainActor
     func testDoesNotFollowWhileTunnelIsStopped() async throws {
         // Главное изменение: пока туннеля нет, за файлом не следим вообще —
         // раньше опрос крутился всегда, даже когда писать в лог было некому.
         let source = FakeLogSource()
-        _ = LogViewModel(source: source, fileURL: file, statusUpdates: { AsyncStream { $0.finish() } })
+        _ = LogViewModel(source: source, fileURL: file, phaseUpdates: { AsyncStream { $0.finish() } })
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(source.followCount, 0)
     }
@@ -62,10 +87,10 @@ final class LogPipelineTests: XCTestCase {
     @MainActor
     func testFollowsWhileRunning() async throws {
         let source = FakeLogSource()
-        let (stream, cont) = AsyncStream<TunnelStatus>.makeStream()
-        let vm = LogViewModel(source: source, fileURL: file, statusUpdates: { stream })
+        let (stream, cont) = AsyncStream<TunnelPhase>.makeStream()
+        let vm = LogViewModel(source: source, fileURL: file, phaseUpdates: { stream })
 
-        cont.yield(.running(pid: 1))
+        cont.yield(.up(pid: 1, since: Date()))
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(source.followCount, 1)
 
@@ -77,13 +102,13 @@ final class LogPipelineTests: XCTestCase {
     @MainActor
     func testUnfollowsAfterGraceAndMarksLast() async throws {
         let source = FakeLogSource()
-        let (stream, cont) = AsyncStream<TunnelStatus>.makeStream()
+        let (stream, cont) = AsyncStream<TunnelPhase>.makeStream()
         let vm = LogViewModel(source: source, fileURL: file,
-                              statusUpdates: { stream }, gracePeriod: .milliseconds(300))
+                              phaseUpdates: { stream }, gracePeriod: .milliseconds(300))
 
-        cont.yield(.running(pid: 1))
+        cont.yield(.up(pid: 1, since: Date()))
         try await Task.sleep(for: .milliseconds(150))
-        cont.yield(.stopped)
+        cont.yield(.down)
 
         // Пауза ещё идёт: залп «context canceled» должен успеть доехать.
         source.emit("context canceled")
@@ -102,7 +127,7 @@ final class LogPipelineTests: XCTestCase {
     func testShowsHistoryWithoutFollowing() async throws {
         let source = FakeLogSource()
         source.history = ["прошлая сессия"]
-        let vm = LogViewModel(source: source, fileURL: file, statusUpdates: { AsyncStream { $0.finish() } })
+        let vm = LogViewModel(source: source, fileURL: file, phaseUpdates: { AsyncStream { $0.finish() } })
         XCTAssertEqual(vm.lines, ["прошлая сессия"])
         XCTAssertEqual(source.followCount, 0, "история — разовым чтением, без подписки")
     }
@@ -116,7 +141,6 @@ private final class FakeLogSource: LogSource, @unchecked Sendable {
     private(set) var isCancelled = false
     var history: [String] = []
 
-    func lastFatal() -> String? { nil }
     func recentTail() -> [String] { history }
 
     func follow() -> AsyncStream<String> {
@@ -143,7 +167,7 @@ final class LogMarkerTests: XCTestCase {
         let source = FakeLogSource()
         let vm = LogViewModel(source: source,
                               fileURL: URL(fileURLWithPath: "/dev/null"),
-                              statusUpdates: { AsyncStream { $0.finish() } },
+                              phaseUpdates: { AsyncStream { $0.finish() } },
                               gracePeriod: .milliseconds(50))
         return (vm, source)
     }
@@ -151,8 +175,8 @@ final class LogMarkerTests: XCTestCase {
     @MainActor
     func testMarksConnectAndUp() async throws {
         let (vm, _) = makeSUT()
-        vm.handle(.starting)
-        vm.handle(.running(pid: 1))
+        vm.handle(.activating(attempt: 1))
+        vm.handle(.up(pid: 1, since: Date()))
         XCTAssertTrue(vm.lines[0].contains("connecting"))
         XCTAssertTrue(vm.lines[1].contains("tunnel up"))
     }
@@ -160,7 +184,7 @@ final class LogMarkerTests: XCTestCase {
     @MainActor
     func testStoppingDoesNotMark() async throws {
         let (vm, _) = makeSUT()
-        vm.handle(.stopping)
+        vm.handle(.deactivating)
         // Отбивку ставим по факту остановки и только после паузы: иначе залп
         // «context canceled» окажется под ней.
         XCTAssertTrue(vm.lines.isEmpty)
@@ -169,7 +193,7 @@ final class LogMarkerTests: XCTestCase {
     @MainActor
     func testFailureIsMarkedWithReason() async throws {
         let (vm, _) = makeSUT()
-        vm.handle(.failed("boom"))
+        vm.handle(.failed(.backendExited(status: 2, lastLog: "boom"), willRetryAt: nil))
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(vm.lines.contains { $0.contains("boom") })
     }

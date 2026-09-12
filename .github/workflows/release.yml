@@ -26,8 +26,16 @@ jobs:
       - name: Build backend (amnezia-box)
         run: backend/build.sh
 
-      - name: Build helper (awgroute-helper)
-        run: helper/build.sh
+      - name: Build engine (awgroute-engine)
+        run: engine/build.sh
+
+      # Релиз не собирается, пока тесты красные: единственное место, где это
+      # проверяется до того, как .dmg уедет пользователям.
+      - name: Test
+        run: |
+          swift test --package-path shared
+          swift test --package-path engine
+          swift test --package-path app/Modules
 
       - name: Generate Xcode project
         run: |
