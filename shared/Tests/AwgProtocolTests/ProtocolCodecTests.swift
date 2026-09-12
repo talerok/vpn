@@ -111,7 +111,6 @@ final class ProtocolCodecTests: XCTestCase {
         EngineSnapshot(epoch: UUID(), generation: 7,
                        desired: .up(profileID: UUID(), profileName: "office"),
                        phase: phase,
-                       telemetry: TelemetryEndpoint(address: "127.0.0.1:9090", secret: "s"),
                        engine: EngineInfo(pid: 1, startedAt: Date(timeIntervalSince1970: 0),
                                           protocolVersion: EngineProtocol.version,
                                           backendVersion: "amnezia-box 1.14.0"))

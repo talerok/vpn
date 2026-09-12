@@ -8,9 +8,8 @@ import AwgDomain
 enum Snapshot {
     static func make(phase: TunnelPhase,
                      desired: DesiredSummary,
-                     telemetry: TelemetryEndpoint? = nil) -> EngineSnapshot {
+                     ) -> EngineSnapshot {
         EngineSnapshot(epoch: UUID(), generation: 1, desired: desired, phase: phase,
-                       telemetry: telemetry,
                        engine: EngineInfo(pid: 1, startedAt: Date(),
                                           protocolVersion: 4, backendVersion: nil))
     }

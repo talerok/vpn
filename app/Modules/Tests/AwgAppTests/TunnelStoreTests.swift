@@ -170,16 +170,21 @@ final class TunnelStoreTests: XCTestCase {
         XCTAssertFalse(store.isEngineAvailable)
     }
 
-    func testTelemetryEndpointIsOfferedOnlyWhileUp() async throws {
-        let endpoint = TelemetryEndpoint(address: "127.0.0.1:9090", secret: "s")
-        session.emit(Snapshot.make(phase: .up(pid: 7, since: Date()),
-                                   desired: .up(profileID: profileID, profileName: "office"),
-                                   telemetry: endpoint))
+    func testTheConnectionMomentComesFromTheEngine() async throws {
+        // Аптайм считается от момента, который сообщил движок, а не от того, когда
+        // приложение впервые увидело туннель: иначе перезапуск приложения при
+        // работающем туннеле показывал «Uptime 0:00».
+        let since = Date(timeIntervalSince1970: 1000)
+        session.emit(Snapshot.make(phase: .up(pid: 1, since: since),
+                                   desired: .up(profileID: profileID, profileName: "office")))
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(store.telemetry, endpoint)
+
+        var moments = store.connectionUpdates().makeAsyncIterator()
+        let current = await moments.next()
+        XCTAssertEqual(current ?? nil, since)
 
         session.emit(Snapshot.make(phase: .down, desired: .down))
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertNil(store.telemetry)
+        let afterDown = await moments.next()
+        XCTAssertNil(afterDown ?? nil, "туннеля нет — считать нечего")
     }
 }

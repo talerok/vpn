@@ -74,9 +74,7 @@ if let rulesPath {
 }
 
 let runtime = SingBoxConfig.Runtime(
-    cacheFilePath: "/tmp/awgconfgen-cache.db",
-    clashListen: "127.0.0.1:9090",
-    clashSecret: "debug-secret"
+    cacheFilePath: "/tmp/awgconfgen-cache.db"
 )
 
 let spec = TunnelSpec(profileID: UUID(),

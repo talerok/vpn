@@ -188,35 +188,18 @@ public struct EngineSnapshot: Equatable, Sendable, Codable {
     public var generation: UInt64
     public var desired: DesiredSummary
     public var phase: TunnelPhase
-    /// Куда стучаться за телеметрией, пока туннель поднят. Секрет выдаёт тот, кто
-    /// собрал конфиг, — то есть движок. Раньше его генерировало приложение заранее,
-    /// и при неудачном применении оно оставалось с секретом, которого backend не знает.
-    public var telemetry: TelemetryEndpoint?
     public var engine: EngineInfo
 
     public init(epoch: UUID,
                 generation: UInt64,
                 desired: DesiredSummary,
                 phase: TunnelPhase,
-                telemetry: TelemetryEndpoint? = nil,
                 engine: EngineInfo) {
         self.epoch = epoch
         self.generation = generation
         self.desired = desired
         self.phase = phase
-        self.telemetry = telemetry
         self.engine = engine
-    }
-}
-
-public struct TelemetryEndpoint: Equatable, Sendable, Codable {
-    /// `127.0.0.1:9090` — движок решает, приложение не угадывает.
-    public var address: String
-    public var secret: String
-
-    public init(address: String, secret: String) {
-        self.address = address
-        self.secret = secret
     }
 }
 

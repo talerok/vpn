@@ -20,12 +20,6 @@ public enum SingBoxConfig {
         /// sing-box качает каждый заново при КАЖДОМ старте, и любой сетевой сбой
         /// валит туннель целиком — ошибка `initial rule-set` фатальна.
         public var cacheFilePath: String
-        /// Адрес Clash API.
-        public var clashListen: String
-        /// Токен Clash API. Без него любой локальный процесс читает `/connections`,
-        /// то есть адреса назначения всего туннелируемого трафика, и может менять
-        /// роутинг через тот же управляющий интерфейс, которым пользуется приложение.
-        public var clashSecret: String
         /// Тег endpoint'а. Он же зарезервированное имя `vpn` в правилах пользователя.
         public var endpointTag: String
         public var tunInterfaceName: String
@@ -39,16 +33,12 @@ public enum SingBoxConfig {
         public var dnsStrategy: String
 
         public init(cacheFilePath: String,
-                    clashListen: String,
-                    clashSecret: String,
                     endpointTag: String = "vpn",
                     tunInterfaceName: String = "utun123",
                     tunAddress: String = "172.19.0.1/30",
                     tunMTU: UInt32 = 1376,
                     dnsStrategy: String = "ipv4_only") {
             self.cacheFilePath = cacheFilePath
-            self.clashListen = clashListen
-            self.clashSecret = clashSecret
             self.endpointTag = endpointTag
             self.tunInterfaceName = tunInterfaceName
             self.tunAddress = tunAddress
@@ -126,18 +116,6 @@ public enum SingBoxConfig {
         }
     }
 
-    /// Токен управляющего API из уже собранного конфига.
-    ///
-    /// Нужен после подхвата: работающий backend знает свой секрет, а движок,
-    /// переживший перезапуск, — нет. Поле знает только этот файл, поэтому чтение
-    /// живёт здесь же, рядом с записью.
-    public static func clashSecret(in config: Data) -> String? {
-        guard let root = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
-              let experimental = root["experimental"] as? [String: Any],
-              let clash = experimental["clash_api"] as? [String: Any] else { return nil }
-        return clash["secret"] as? String
-    }
-
     /// Только секция `endpoints[]` — для отладочной утилиты `awgconfgen`.
     public static func endpointJSON(from config: AwgConfig, runtime: Runtime) throws -> Data {
         try serialize(endpointDict(from: config, runtime: runtime))
@@ -145,13 +123,14 @@ public enum SingBoxConfig {
 
     // MARK: - Составные части
 
+    /// Только кеш скачанных наборов правил.
+    ///
+    /// `clash_api` отсюда убран вместе с телеметрией: управляющий интерфейс на
+    /// loopback читал адреса назначения всего трафика и позволял менять роутинг,
+    /// а держался только на токене, который ездил в снимке состояния. Счётчик
+    /// байтов такой поверхности не стоит.
     static func experimental(runtime: Runtime) -> [String: Any] {
-        var clash: [String: Any] = ["external_controller": runtime.clashListen]
-        if !runtime.clashSecret.isEmpty { clash["secret"] = runtime.clashSecret }
-        return [
-            "clash_api": clash,
-            "cache_file": ["enabled": true, "path": runtime.cacheFilePath],
-        ]
+        ["cache_file": ["enabled": true, "path": runtime.cacheFilePath]]
     }
 
     static func endpointDict(from config: AwgConfig, runtime: Runtime) -> [String: Any] {

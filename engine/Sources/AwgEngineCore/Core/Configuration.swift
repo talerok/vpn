@@ -29,7 +29,6 @@ struct EngineConfiguration: Sendable {
     var backendLog: String
 
     // ── параметры backend'а ──
-    var clashListen: String
 
     // ── тайминги ──
     /// Как часто сверять реальность с ожиданием. Backend может умереть сам.
@@ -52,7 +51,6 @@ struct EngineConfiguration: Sendable {
             backendCache: EngineProtocol.Paths.backendCache,
             pidFile: EngineProtocol.Paths.pidFile,
             backendLog: EngineProtocol.Paths.backendLog(home: ownerHome),
-            clashListen: "127.0.0.1:9090",
             watchdogInterval: .seconds(3),
             terminationGrace: .seconds(5),
             startupSettle: .milliseconds(300),

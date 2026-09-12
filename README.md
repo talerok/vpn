@@ -187,7 +187,6 @@ sudo backend/amnezia-box run -c /tmp/cfg.json  # реальный запуск (
 При работающем туннеле:
 
 ```sh
-curl -s http://127.0.0.1:9090/version    # Clash API (нужен токен из снимка состояния)
 curl -s ifconfig.me                      # должен показать IP сервера
 ```
 

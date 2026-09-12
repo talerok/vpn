@@ -35,7 +35,6 @@ final class TunnelReconcilerTests: XCTestCase {
                          backend: backend,
                          dns: dns,
                          vault: vault,
-                         secrets: FixedSecrets(value: "secret-token"),
                          log: SilentLogger())
     }
 
@@ -65,9 +64,6 @@ final class TunnelReconcilerTests: XCTestCase {
 
         let snapshot = try await sink.wait(from: mark) { $0.phase.isUp }
         XCTAssertEqual(snapshot.desired.profileName, "office")
-        // Секрет телеметрии выдаёт тот, кто собрал конфиг, — и отдаёт вместе с фактом.
-        XCTAssertEqual(snapshot.telemetry?.secret, "secret-token")
-        XCTAssertEqual(snapshot.telemetry?.address, "127.0.0.1:9090")
         XCTAssertEqual(timeline.count(.backendCheck), 1, "конфиг обязан проверяться до запуска")
     }
 
@@ -239,8 +235,6 @@ final class TunnelReconcilerTests: XCTestCase {
         XCTAssertEqual(timeline.all, [.backendStop, .dnsRestore, .vaultDiscard])
 
         XCTAssertNil(vault.stored())
-        let snapshot = await reconciler.snapshot()
-        XCTAssertNil(snapshot.telemetry, "телеметрию нельзя предлагать при снятом туннеле")
     }
 
     // MARK: - Смена профиля
@@ -368,9 +362,7 @@ final class TunnelReconcilerTests: XCTestCase {
         // новый запуск. То есть штатное возвращение определённости рвало
         // соединение, ради сохранения которого подхват и написан.
         let spec = Sample.spec(name: "office")
-        let runtime = SingBoxConfig.Runtime(cacheFilePath: Sample.configuration().backendCache,
-                                            clashListen: Sample.configuration().clashListen,
-                                            clashSecret: "secret-token")
+        let runtime = SingBoxConfig.Runtime(cacheFilePath: Sample.configuration().backendCache)
         vault.seed(try SingBoxConfig.render(spec: spec, runtime: runtime))
         await backend.set(state: .running(pid: 777))
         await attach()
@@ -386,14 +378,11 @@ final class TunnelReconcilerTests: XCTestCase {
                        "фаза не должна мигать «подключение» там, где ничего не происходит")
         XCTAssertEqual(timeline.count(.backendStop), 0, "живое соединение трогать нельзя")
         XCTAssertEqual(starts, 0)
-        // Токен телеметрии берётся из работающего конфига, а не выдумывается заново.
-        XCTAssertEqual(snapshot.telemetry?.secret, "secret-token")
+        XCTAssertTrue(snapshot.phase.isUp)
     }
 
     func testReapplyingADifferentProfileDoesRestartAnAdoptedTunnel() async throws {
-        let runtime = SingBoxConfig.Runtime(cacheFilePath: Sample.configuration().backendCache,
-                                            clashListen: Sample.configuration().clashListen,
-                                            clashSecret: "secret-token")
+        let runtime = SingBoxConfig.Runtime(cacheFilePath: Sample.configuration().backendCache)
         vault.seed(try SingBoxConfig.render(spec: Sample.spec(name: "office"), runtime: runtime))
         await backend.set(state: .running(pid: 777))
         await attach()

@@ -86,8 +86,8 @@ public final class AppContainer {
         )
 
         self.telemetry = Telemetry(
-            source: ClashAPI(),
-            links: { [weak tunnel] in tunnel?.telemetryUpdates() ?? .finished }
+            source: PublicAddressProbe(),
+            links: { [weak tunnel] in tunnel?.connectionUpdates() ?? .finished }
         )
     }
 }

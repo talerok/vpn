@@ -5,9 +5,7 @@ import AwgDomain
 final class SingBoxConfigTests: XCTestCase {
 
     private let runtime = SingBoxConfig.Runtime(
-        cacheFilePath: "/var/db/awgroute-engine/backend-cache.db",
-        clashListen: "127.0.0.1:9090",
-        clashSecret: "s3cret"
+        cacheFilePath: "/var/db/awgroute-engine/backend-cache.db"
     )
 
     private func config(dns: [String] = [], mtu: UInt32? = nil) -> AwgConfig {
@@ -215,11 +213,13 @@ final class SingBoxConfigTests: XCTestCase {
         XCTAssertEqual(fromProfile["mtu"] as? UInt32, 1280)
     }
 
-    func testClashAPIAndCacheComeFromRuntime() throws {
+    func testTheBackendGetsNoControlAPI() throws {
+        // `clash_api` — управляющий интерфейс на loopback: чтение адресов
+        // назначения всего трафика и правка роутинга на ходу. Держался он на
+        // токене, который ездил в снимке состояния, то есть был доступен любому
+        // процессу пользователя. Убран вместе со счётчиком трафика.
         let experimental = try XCTUnwrap(try render(spec())["experimental"] as? [String: Any])
-        let clash = try XCTUnwrap(experimental["clash_api"] as? [String: Any])
-        XCTAssertEqual(clash["external_controller"] as? String, "127.0.0.1:9090")
-        XCTAssertEqual(clash["secret"] as? String, "s3cret")
+        XCTAssertNil(experimental["clash_api"])
         let cache = try XCTUnwrap(experimental["cache_file"] as? [String: Any])
         XCTAssertEqual(cache["path"] as? String, "/var/db/awgroute-engine/backend-cache.db")
         XCTAssertEqual(cache["enabled"] as? Bool, true)

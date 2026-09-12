@@ -23,9 +23,9 @@ final class WireFormatTests: XCTestCase {
 
     func testClientMessageShapeIsPinned() throws {
         var message = EngineProtocol.ClientMessage(id: id, command: .query)
-        message.protocolVersion = 4
+        message.protocolVersion = 5
         XCTAssertEqual(try json(message), """
-        {"command":{"query":{}},"id":"11111111-2222-3333-4444-555555555555","protocolVersion":4}
+        {"command":{"query":{}},"id":"11111111-2222-3333-4444-555555555555","protocolVersion":5}
         """.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
@@ -35,17 +35,15 @@ final class WireFormatTests: XCTestCase {
             generation: 7,
             desired: .up(profileID: id, profileName: "office"),
             phase: .up(pid: 4242, since: moment),
-            telemetry: TelemetryEndpoint(address: "127.0.0.1:9090", secret: "s"),
-            engine: EngineInfo(pid: 1, startedAt: moment, protocolVersion: 4,
+            engine: EngineInfo(pid: 1, startedAt: moment, protocolVersion: 5,
                                backendVersion: "amnezia-box 1.14.0"))
 
         XCTAssertEqual(try json(EngineProtocol.ServerMessage.event(snapshot)), """
         {"event":{"_0":{"desired":{"up":{"profileID":"11111111-2222-3333-4444-555555555555",\
         "profileName":"office"}},"engine":{"backendVersion":"amnezia-box 1.14.0",\
-        "pid":1,"protocolVersion":4,"startedAt":"2023-11-14T22:13:20Z"},"epoch":\
+        "pid":1,"protocolVersion":5,"startedAt":"2023-11-14T22:13:20Z"},"epoch":\
         "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE","generation":7,"phase":{"up":\
-        {"pid":4242,"since":"2023-11-14T22:13:20Z"}},"telemetry":\
-        {"address":"127.0.0.1:9090","secret":"s"}}}}
+        {"pid":4242,"since":"2023-11-14T22:13:20Z"}}}}}
         """.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 

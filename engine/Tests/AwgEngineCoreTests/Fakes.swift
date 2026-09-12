@@ -198,10 +198,6 @@ final class FakeVault: ConfigVault, @unchecked Sendable {
 
 // MARK: - Прочее
 
-struct FixedSecrets: SecretGenerating {
-    let value: String
-    func newSecret() -> String { value }
-}
 
 /// Записывает снимки и умеет дождаться нужного.
 ///

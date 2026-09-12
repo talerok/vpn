@@ -26,7 +26,6 @@ actor TunnelReconciler {
     private let backend: BackendRunning
     private let dns: SystemDNSControlling
     private let vault: ConfigVault
-    private let secrets: SecretGenerating
     private let log: Logging
     private let now: @Sendable () -> Date
     private var sink: SnapshotSink?
@@ -41,7 +40,6 @@ actor TunnelReconciler {
 
     private var desired: DesiredTunnelState = .down
     private var phase: TunnelPhase = .down
-    private var telemetry: TelemetryEndpoint?
     /// Растёт на каждое принятое желаемое состояние.
     private var generation: UInt64 = 0
     /// Поколение, которое реально применено. Расхождение с `generation` означает,
@@ -61,7 +59,6 @@ actor TunnelReconciler {
     /// вернуло определённость» останавливало и заново поднимало туннель — ровно
     /// то, ради сохранения чего подхват и сделан.
     private var adoptedConfig: Data?
-    private var adoptedSecret: String?
 
     /// Был ли путь пригоден в прошлый раз.
     ///
@@ -98,14 +95,12 @@ actor TunnelReconciler {
          backend: BackendRunning,
          dns: SystemDNSControlling,
          vault: ConfigVault,
-         secrets: SecretGenerating,
          log: Logging,
          now: @escaping @Sendable () -> Date = { Date() }) {
         self.config = config
         self.backend = backend
         self.dns = dns
         self.vault = vault
-        self.secrets = secrets
         self.log = log
         self.now = now
         self.startedAt = now()
@@ -141,10 +136,6 @@ actor TunnelReconciler {
                 log.info("not adopting: a desired state was already set")
             } else {
                 adoptedConfig = vault.stored()
-                adoptedSecret = adoptedConfig.flatMap(SingBoxConfig.clashSecret(in:))
-                if let secret = adoptedSecret {
-                    telemetry = TelemetryEndpoint(address: config.clashListen, secret: secret)
-                }
                 log.info("adopted config on disk: \(adoptedConfig == nil ? "absent" : "present")")
             }
             log.info("adopted running backend pid=\(pid)")
@@ -167,7 +158,6 @@ actor TunnelReconciler {
             generation: generation,
             desired: desiredSummary,
             phase: phase,
-            telemetry: telemetry,
             engine: EngineInfo(pid: getpid(),
                                startedAt: startedAt,
                                protocolVersion: EngineProtocol.version,
@@ -354,10 +344,7 @@ actor TunnelReconciler {
         setPhase(.activating(attempt: attempt))
         log.info("activating '\(spec.profileName)' attempt=\(attempt)")
 
-        let secret = secrets.newSecret()
-        let runtime = SingBoxConfig.Runtime(cacheFilePath: config.backendCache,
-                                            clashListen: config.clashListen,
-                                            clashSecret: secret)
+        let runtime = SingBoxConfig.Runtime(cacheFilePath: config.backendCache)
         let rendered: Data
         do {
             rendered = try SingBoxConfig.render(spec: spec, runtime: runtime)
@@ -430,7 +417,6 @@ actor TunnelReconciler {
         appliedGeneration = generation
         attempt = 0
         if backendVersion == nil { backendVersion = await backend.version() }
-        telemetry = TelemetryEndpoint(address: config.clashListen, secret: secret)
         setPhase(.up(pid: pid, since: now()))
         log.info("tunnel up pid=\(pid) profile='\(spec.profileName)'")
     }
@@ -457,22 +443,20 @@ actor TunnelReconciler {
     /// Проверяется до перевода фазы в «подключение»: иначе интерфейс мигает
     /// «Connecting…» там, где ничего не происходит.
     ///
-    /// Рендерим с секретом подхваченного туннеля — иначе байты не совпадут
-    /// никогда, секрет свежий на каждый рендер. Совпало и процесс жив — соединение
+    /// Рендер детерминирован, поэтому сверка идёт побайтно. (Пока в конфиге жил
+    /// свежий токен управляющего API, для сверки приходилось вынимать его из
+    /// сохранённого конфига и рендерить с ним.) Совпало и процесс жив — соединение
     /// не трогаем, только принимаем его как применённое. Без этого подхват был
     /// декоративным: первое же «вот мой профиль» останавливало и заново поднимало
     /// туннель, ради сохранения которого подхват и сделан.
     private func adoptRunningTunnelIfItMatches(_ spec: TunnelSpec,
                                                generation target: UInt64) async -> Bool {
-        guard let existing = adoptedConfig, let secret = adoptedSecret else { return false }
-        let runtime = SingBoxConfig.Runtime(cacheFilePath: config.backendCache,
-                                            clashListen: config.clashListen,
-                                            clashSecret: secret)
+        guard let existing = adoptedConfig else { return false }
+        let runtime = SingBoxConfig.Runtime(cacheFilePath: config.backendCache)
         guard let candidate = try? SingBoxConfig.render(spec: spec, runtime: runtime),
               candidate == existing,
               case .running(let pid) = await backend.poll() else {
             adoptedConfig = nil
-            adoptedSecret = nil
             return false
         }
         // Ожидание выше — такое же, как в активации, и требует той же проверки:
@@ -483,7 +467,6 @@ actor TunnelReconciler {
         adopted = false
         appliedGeneration = target
         attempt = 0
-        telemetry = TelemetryEndpoint(address: config.clashListen, secret: secret)
         setPhase(.up(pid: pid, since: now()))
         return true
     }
@@ -495,10 +478,8 @@ actor TunnelReconciler {
         await backend.stop()
         await dns.restore()
         vault.discard()
-        telemetry = nil
         appliedGeneration = nil
         adoptedConfig = nil
-        adoptedSecret = nil
         attempt = 0
     }
 
@@ -506,7 +487,6 @@ actor TunnelReconciler {
         // Ни подменённого DNS, ни конфига с приватным ключом после неудачи не остаётся.
         await dns.restore()
         vault.discard()
-        telemetry = nil
         appliedGeneration = nil
         adopted = false
 

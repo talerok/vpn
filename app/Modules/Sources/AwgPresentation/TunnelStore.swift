@@ -47,7 +47,6 @@ public final class TunnelStore: ObservableObject {
 
     public var phase: TunnelPhase { snapshot?.phase ?? .down }
     public var desired: DesiredSummary { snapshot?.desired ?? .down }
-    public var telemetry: TelemetryEndpoint? { snapshot?.telemetry }
     public var isEngineAvailable: Bool { link == .connected }
 
     // MARK: - Команды
@@ -114,37 +113,38 @@ public final class TunnelStore: ObservableObject {
         updates { $0?.phase ?? .down }
     }
 
-    /// Куда стучаться за телеметрией и с какого момента поднят туннель.
-    public struct TelemetryLink: Equatable, Sendable {
-        public var endpoint: TelemetryEndpoint
-        /// Момент подъёма ПО ДАННЫМ ДВИЖКА. Раньше приложение считало от того
-        /// мгновения, когда впервые увидело туннель: перезапустил приложение при
-        /// работающем туннеле — и «Uptime 0:00».
-        public var since: Date
-    }
-
-    /// Поток точек телеметрии. nil — туннеля нет, спрашивать некого.
+    /// Поток «туннель поднят с этого момента». nil — туннеля нет.
     ///
-    /// Адрес и секрет приходят вместе с фактом «поднят», от того, кто собрал конфиг.
-    /// Раньше телеметрию включала отдельная проводка в делегате приложения, а секрет
-    /// жил в третьем месте — и рассинхрон этих трёх мест был вопросом времени.
-    public nonisolated func telemetryUpdates() -> AsyncStream<TelemetryLink?> {
+    /// Момент берётся ПО ДАННЫМ ДВИЖКА. Раньше приложение считало от того мгновения,
+    /// когда впервые увидело туннель: перезапустил приложение при работающем
+    /// туннеле — и «Uptime 0:00».
+    public nonisolated func connectionUpdates() -> AsyncStream<Date?> {
         updates { snapshot in
-            guard let snapshot, case .up(_, let since) = snapshot.phase,
-                  let endpoint = snapshot.telemetry else { return nil }
-            return TelemetryLink(endpoint: endpoint, since: since)
+            guard let snapshot, case .up(_, let since) = snapshot.phase else { return nil }
+            return since
         }
     }
 
-    private nonisolated func updates<T: Sendable>(
+    /// Поток производных значений снимка. Повторы не пропускаются.
+    ///
+    /// Дважды подряд одно и то же — не безобидно. `$snapshot.values` отдаёт текущее
+    /// значение сразу при подписке, поэтому первое значение приходило дважды, и
+    /// подписчик, который на КАЖДОЕ значение что-то делает, делал это дважды: в
+    /// логах появлялось «туннель остановлен» на пустом месте, а телеметрия
+    /// перезапускалась на ровно том же соединении.
+    private nonisolated func updates<T: Sendable & Equatable>(
         _ transform: @escaping @Sendable (EngineSnapshot?) -> T
     ) -> AsyncStream<T> {
         AsyncStream { continuation in
             let task = Task { @MainActor [weak self] in
                 guard let self else { return continuation.finish() }
-                continuation.yield(transform(self.snapshot))
+                var last = transform(self.snapshot)
+                continuation.yield(last)
                 for await value in self.$snapshot.values {
-                    continuation.yield(transform(value))
+                    let next = transform(value)
+                    guard next != last else { continue }
+                    last = next
+                    continuation.yield(next)
                 }
                 continuation.finish()
             }

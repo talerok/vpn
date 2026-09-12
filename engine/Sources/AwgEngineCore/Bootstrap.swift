@@ -37,7 +37,6 @@ public enum EngineBootstrap {
                                     log: log),
             dns: SystemDNS(backupPath: configuration.dnsBackup, runner: runner, log: log),
             vault: EphemeralConfigVault(path: configuration.activeConfig),
-            secrets: RandomSecrets(),
             log: log
         )
 

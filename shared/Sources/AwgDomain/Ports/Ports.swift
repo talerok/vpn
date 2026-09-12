@@ -221,24 +221,12 @@ public protocol LogSource: Sendable {
     func recentTail() -> [String]
 }
 
-public struct TrafficSample: Equatable, Sendable {
-    public let up: UInt64
-    public let down: UInt64
-
-    public init(up: UInt64, down: UInt64) {
-        self.up = up
-        self.down = down
-    }
-}
-
-/// Телеметрия активного соединения.
+/// Внешний адрес — единственный признак того, что трафик и правда идёт туннелем.
 ///
-/// Адрес и секрет приходят параметром, а не берутся из общего состояния: их выдаёт
-/// движок в снимке, вместе с фактом «туннель поднят». Раньше секрет генерировало
-/// приложение заранее и хранило в общем объекте — при неудачном применении конфига
-/// оно оставалось с секретом, которого backend никогда не видел, и телеметрия молча
-/// умирала до следующего переподключения.
-public protocol TelemetrySource: Sendable {
-    func traffic(endpoint: TelemetryEndpoint) -> AsyncStream<TrafficSample>
+/// Управляющий API backend'а (`clash_api`) отсюда убран вместе со счётчиком
+/// трафика: интерфейс на loopback показывал адреса назначения всего трафика и
+/// позволял менять роутинг, а держался на токене, ездившем в снимке состояния.
+/// Внешний адрес к нему отношения не имеет — это обычный https-запрос наружу.
+public protocol PublicAddressSource: Sendable {
     func externalIP() async -> String?
 }

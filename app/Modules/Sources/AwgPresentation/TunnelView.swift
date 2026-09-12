@@ -277,8 +277,6 @@ public struct TunnelView: View {
         HStack(spacing: 24) {
             telemetryItem("External IP", telemetry.externalIP ?? "…")
             telemetryItem("Uptime",      Telemetry.formatUptime(telemetry.uptime))
-            telemetryItem("Down",        Telemetry.formatBytesPerSec(telemetry.downBps))
-            telemetryItem("Up",          Telemetry.formatBytesPerSec(telemetry.upBps))
             Spacer()
             Button {
                 telemetry.refreshExternalIP()

@@ -1,21 +1,21 @@
 import Foundation
 import AwgDomain
 
-/// Текущий внешний IP, аптайм соединения, скорость RX/TX.
+/// Внешний адрес и время работы соединения.
+///
+/// Счётчик скорости отсюда убран вместе с управляющим API backend'а: ради байтов
+/// в секунду на loopback висел интерфейс, показывающий адреса назначения всего
+/// трафика и позволяющий менять роутинг, а его токен ездил в снимке состояния.
 @MainActor
 public final class Telemetry: ObservableObject {
 
     @Published public private(set) var externalIP: String? = nil
     @Published public private(set) var uptime: TimeInterval = 0
-    @Published public private(set) var upBps: UInt64 = 0
-    @Published public private(set) var downBps: UInt64 = 0
-
     private var connectedAt: Date? = nil
-    private var trafficTask: Task<Void, Never>? = nil
     private var ipTask: Task<Void, Never>? = nil
     private var uptimeTimer: Task<Void, Never>? = nil
-    private let source: TelemetrySource
-    private var link: TunnelStore.TelemetryLink?
+    private let source: PublicAddressSource
+    private var connectedSince: Date?
 
     private var lifecycleTask: Task<Void, Never>?
 
@@ -23,8 +23,8 @@ public final class Telemetry: ObservableObject {
     ///
     /// Раньше её включала отдельная проводка в делегате приложения, подписанная на
     /// состояние туннеля: «когда» и «чем» жили в разных местах, и секрет — в третьем.
-    public init(source: TelemetrySource,
-                links: @escaping @Sendable () -> AsyncStream<TunnelStore.TelemetryLink?>) {
+    public init(source: PublicAddressSource,
+                links: @escaping @Sendable () -> AsyncStream<Date?>) {
         self.source = source
         lifecycleTask = Task { [weak self] in
             for await link in links() {
@@ -36,27 +36,24 @@ public final class Telemetry: ObservableObject {
 
     deinit { lifecycleTask?.cancel() }
 
-    private func start(_ link: TunnelStore.TelemetryLink) {
-        guard self.link != link else { return }
-        self.link = link
+    private func start(_ since: Date) {
+        guard connectedSince != since else { return }
+        connectedSince = since
         // Отсчёт от момента, который сообщил движок, а не от того, когда мы
         // об этом узнали.
-        connectedAt = link.since
+        connectedAt = since
         uptime = 0
         externalIP = nil
         startUptimeTimer()
-        startTrafficStream()
         // Авто-обновление: ждём пока туннель полностью поднимется + DNS прогреется.
         refreshExternalIP(initialDelay: 4)
     }
 
     private func stop() {
-        trafficTask?.cancel(); trafficTask = nil
         ipTask?.cancel(); ipTask = nil
         uptimeTimer?.cancel(); uptimeTimer = nil
-        link = nil
+        connectedSince = nil
         connectedAt = nil
-        upBps = 0; downBps = 0
         externalIP = nil
         uptime = 0
     }
@@ -73,17 +70,6 @@ public final class Telemetry: ObservableObject {
             }
         }
     }
-    private func startTrafficStream() {
-        trafficTask?.cancel()
-        guard let link else { return }
-        let stream = source.traffic(endpoint: link.endpoint)
-        trafficTask = Task { [weak self] in
-            for await sample in stream {
-                self?.upBps = sample.up
-                self?.downBps = sample.down
-            }
-        }
-    }
 
     /// `initialDelay` > 0 — для автозапуска после connect (даём DNS прогреться).
     /// Кнопка Refresh в UI вызывает без задержки.
@@ -97,12 +83,6 @@ public final class Telemetry: ObservableObject {
         }
     }
 
-    static func formatBytesPerSec(_ bps: UInt64) -> String {
-        let units = ["B/s", "KB/s", "MB/s", "GB/s"]
-        var v = Double(bps), i = 0
-        while v >= 1024, i < units.count - 1 { v /= 1024; i += 1 }
-        return String(format: "%.1f %@", v, units[i])
-    }
     static func formatUptime(_ t: TimeInterval) -> String {
         let s = Int(t)
         let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
