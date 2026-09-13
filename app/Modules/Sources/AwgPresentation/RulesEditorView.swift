@@ -5,7 +5,7 @@ import AwgDomain
 ///
 /// Списком, а не текстовым полем: правила — значение, и набрать в них опечатку в
 /// имени поля больше нельзя. Порядок правил значим, поэтому он виден и меняется
-/// перетаскиванием, как в списке, а не редактированием индексов.
+/// кнопками в каждой строке.
 public struct RulesEditorView: View {
 
     @EnvironmentObject var rules: RulesStore
@@ -24,16 +24,23 @@ public struct RulesEditorView: View {
             List {
                 Section("Rules") {
                     ForEach(Array(rules.rules.rules.enumerated()), id: \.element.id) { index, _ in
-                        RuleRow(rule: $rules.rules.rules[index], tags: rules.availableTags) {
-                            rules.remove(ruleAt: index)
+                        RuleRow(rule: $rules.rules.rules[index],
+                                tags: rules.availableTags,
+                                canMoveUp: rules.canMoveRule(at: index, by: -1),
+                                canMoveDown: rules.canMoveRule(at: index, by: 1),
+                                onKind: { rules.setKind($0, ofRuleAt: index) },
+                                onMove: { rules.moveRule(at: index, by: $0) },
+                                onDelete: { rules.remove(ruleAt: index) })
+                    }
+                    Menu {
+                        ForEach(RuleKind.allCases) { kind in
+                            Button(kind.title) { rules.addRule(kind) }
                         }
+                    } label: {
+                        Label("Add rule", systemImage: "plus")
                     }
-                    .onMove { source, destination in
-                        guard let from = source.first else { return }
-                        rules.move(rule: from, to: destination)
-                    }
-                    Button("Add rule", systemImage: "plus") { rules.addRule() }
-                        .buttonStyle(.borderless)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                 }
 
                 Section("Everything else") {
@@ -142,13 +149,30 @@ private struct RuleRow: View {
 
     @Binding var rule: RoutingRules.Rule
     let tags: [String]
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let onKind: (RuleKind) -> Void
+    let onMove: (Int) -> Void
     let onDelete: () -> Void
 
     var body: some View {
-        HStack(alignment: .top) {
+        HStack(alignment: .center) {
+            // Порядок виден и меняется прямо в строке: срабатывает первое
+            // совпавшее правило, и пользователь обязан это видеть.
+            VStack(spacing: 0) {
+                Button { onMove(-1) } label: { Image(systemName: "chevron.up") }
+                    .disabled(!canMoveUp)
+                    .help("Move up — rules are checked top to bottom")
+                Button { onMove(1) } label: { Image(systemName: "chevron.down") }
+                    .disabled(!canMoveDown)
+                    .help("Move down")
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(rule.matchers.enumerated()), id: \.offset) { index, _ in
-                    MatcherRow(matcher: $rule.matchers[index], tags: tags)
+                    MatcherRow(matcher: $rule.matchers[index], tags: tags, onKind: onKind)
                 }
             }
             Spacer()
@@ -171,18 +195,32 @@ private struct MatcherRow: View {
 
     @Binding var matcher: RoutingRules.Matcher
     let tags: [String]
+    let onKind: (RuleKind) -> Void
 
     var body: some View {
         HStack {
-            Text(kindTitle).font(.caption).foregroundStyle(.secondary).frame(width: 130, alignment: .leading)
+            // Вид меняется здесь же. Раньше это была неизменяемая подпись, и
+            // ошибившись с видом, правило приходилось удалять и заводить заново.
+            Menu(RuleKind(matcher).title) {
+                ForEach(RuleKind.allCases) { kind in
+                    Button(kind.title) { onKind(kind) }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .frame(width: 150, alignment: .leading)
+
             switch matcher {
             case .privateAddress:
-                Text("private network addresses").font(.caption)
+                Text("10.0.0.0/8, 192.168.0.0/16, fc00::/7 and the like")
+                    .font(.caption).foregroundStyle(.secondary)
             case .ruleSet(let selected):
                 // Только уже объявленные наборы: ссылка в никуда — самая частая
                 // ошибка старого текстового формата, и backend узнавал о ней
                 // отказом при старте туннеля.
                 Menu(selected.isEmpty ? "choose rule sets" : selected.joined(separator: ", ")) {
+                    if tags.isEmpty {
+                        Text("Add a rule set below first")
+                    }
                     ForEach(tags, id: \.self) { tag in
                         Toggle(tag, isOn: Binding(
                             get: { selected.contains(tag) },
@@ -194,7 +232,7 @@ private struct MatcherRow: View {
                     }
                 }
             default:
-                TextField("comma separated", text: Binding(
+                TextField(placeholder, text: Binding(
                     get: { matcher.values.joined(separator: ", ") },
                     set: { matcher = Self.rebuild(matcher, from: $0) }))
                 .textFieldStyle(.roundedBorder)
@@ -202,14 +240,11 @@ private struct MatcherRow: View {
         }
     }
 
-    private var kindTitle: String {
+    private var placeholder: String {
         switch matcher {
-        case .privateAddress: "private addresses"
-        case .domainSuffix:   "domain ends with"
-        case .domainKeyword:  "domain contains"
-        case .domainExact:    "domain is"
-        case .ruleSet:        "rule set"
-        case .port:           "port"
+        case .port: "443, 8443"
+        case .domainKeyword: "google, youtube"
+        default: "example.com, .ru"
         }
     }
 

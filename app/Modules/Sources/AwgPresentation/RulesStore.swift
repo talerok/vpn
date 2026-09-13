@@ -47,8 +47,19 @@ public final class RulesStore: ObservableObject {
 
     // MARK: - Правка
 
-    public func addRule() {
-        rules.rules.append(.init(matchers: [.domainSuffix([])], decision: .direct))
+    /// Новое правило выбранного вида.
+    ///
+    /// Раньше вид был один — «domain ends with», — и сменить его было негде:
+    /// правило по набору или по порту из редактора было не завести вовсе.
+    public func addRule(_ kind: RuleKind) {
+        rules.rules.append(.init(matchers: [kind.empty], decision: .direct))
+    }
+
+    /// Сменить вид условия правила, сохранив то, что из значений осмысленно.
+    public func setKind(_ kind: RuleKind, ofRuleAt index: Int) {
+        guard rules.rules.indices.contains(index), let first = rules.rules[index].matchers.first
+        else { return }
+        rules.rules[index].matchers[0] = kind.convert(first)
     }
 
     public func remove(ruleAt index: Int) {
@@ -56,11 +67,18 @@ public final class RulesStore: ObservableObject {
         rules.rules.remove(at: index)
     }
 
-    /// Порядок правил — это их смысл: срабатывает первое совпавшее.
-    public func move(rule from: Int, to: Int) {
-        guard rules.rules.indices.contains(from), to >= 0, to <= rules.rules.count else { return }
-        let rule = rules.rules.remove(at: from)
-        rules.rules.insert(rule, at: to > from ? to - 1 : to)
+    /// Порядок правил — это их смысл: срабатывает первое совпавшее. Правило
+    /// «block» ниже «direct» для того же домена не сработает никогда.
+    ///
+    /// Кнопками, а не перетаскиванием: перетаскивание в списке на macOS не видно
+    /// глазами, и о том, что порядок вообще можно менять, пользователь не узнаёт.
+    public func moveRule(at index: Int, by offset: Int) {
+        guard canMoveRule(at: index, by: offset) else { return }
+        rules.rules.swapAt(index, index + offset)
+    }
+
+    public func canMoveRule(at index: Int, by offset: Int) -> Bool {
+        rules.rules.indices.contains(index) && rules.rules.indices.contains(index + offset)
     }
 
     public func addRuleSet() {

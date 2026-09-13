@@ -61,6 +61,8 @@ engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: await moveDNSOver
 engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: for key in order where key != "ServerAddresses" && key != "SearchDomains" { :: for key in [String]() { :: прочие ключи словаря DNS переживают подмену
 engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: && entry.values.allSatisfy(Self.isValidDictionaryValue) :: && true :: проверка значений прочих ключей перед подстановкой в DSL
 engine :: Sources/AwgEngineCore/Transport/Connection.swift :: await previous?.value :: () :: порядок команд в пределах соединения
+app/Modules :: Sources/AwgPresentation/RulesStore.swift :: rules.rules.append(.init(matchers: [kind.empty], decision: .direct)) :: rules.rules.append(.init(matchers: [.domainSuffix([])], decision: .direct)) :: новое правило любого вида, а не только «domain ends with»
+app/Modules :: Sources/AwgPresentation/RuleKind.swift :: case .domainSuffix, .domainKeyword, .domainExact: values :: case .privateAddress: values :: смена доменного вида сохраняет домены
 
 # ── Известно НЕ покрытое ──
 #
