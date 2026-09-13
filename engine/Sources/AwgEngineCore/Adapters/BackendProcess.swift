@@ -159,8 +159,26 @@ actor BackendProcess: BackendRunning {
         startDraining(readEnd)
         currentPID = pid
         lastExitStatus = nil
-        try? "\(pid)".write(toFile: pidFile, atomically: true, encoding: .utf8)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pidFile)
+        // Незаписанный pid-файл — не мелочь, о которой можно промолчать. После
+        // перезапуска демона подхват читает именно его: не найдя, демон считает
+        // backend мёртвым, снимает DNS-override при живом туннеле, а следующее
+        // подключение поднимает второй amnezia-box, дерущийся за utun. Ссылки на
+        // первый при этом не остаётся ни у кого — остановить его нечем.
+        //
+        // Поэтому: не записалось — процесс останавливаем сами и сообщаем отказ.
+        // Туннель, которым нельзя управлять, хуже отсутствующего туннеля.
+        do {
+            try "\(pid)".write(toFile: pidFile, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                  ofItemAtPath: pidFile)
+        } catch {
+            log.error("cannot record the backend pid — stopping it: \(error)")
+            kill(pid, SIGKILL)
+            _ = await waitForExit(pid, within: .seconds(2))
+            currentPID = nil
+            drain?.cancel()
+            throw .engineInternal(detail: "cannot record the backend pid: \(error)")
+        }
         log.info("backend started pid=\(pid)")
         return pid
     }

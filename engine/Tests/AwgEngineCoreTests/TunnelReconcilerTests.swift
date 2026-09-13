@@ -216,6 +216,23 @@ final class TunnelReconcilerTests: XCTestCase {
                                       lastLog: "FATAL start service: bind: address already in use"))
     }
 
+    func testTheDNSOverrideMovesWhenThePrimaryServiceChangesUnderALiveTunnel() async throws {
+        // Wi-Fi → Ethernet не порождает ни отказа, ни события о потере пути:
+        // сверке нечего замечать. А override остаётся на сервисе, который больше не
+        // primary, — новый резолвит через провайдера. Утечка DNS без единого
+        // признака в интерфейсе.
+        await attach()
+        _ = try await bringUp()
+        let applies = timeline.dnsApplies
+        let stops = timeline.count(.backendStop)
+
+        await dns.set(primaryChanged: true)
+        await reconciler.tick()
+
+        XCTAssertEqual(timeline.dnsApplies, applies + 1, "override обязан переехать")
+        XCTAssertEqual(timeline.count(.backendStop), stops, "туннель при этом трогать незачем")
+    }
+
     // MARK: - Остановка
 
     func testDesiredDownTearsEverythingDownInReverseOrder() async throws {
@@ -341,6 +358,10 @@ final class TunnelReconcilerTests: XCTestCase {
         let snapshot = await reconciler.snapshot()
         XCTAssertTrue(snapshot.phase.isUp)
         XCTAssertEqual(snapshot.desired, .adopted, "спеки нет, но туннель заказан не нами")
+
+        // Уборка чужого override'а — медленный хвост подхвата, и он идёт уже при
+        // открытом сокете: раньше сокет молчал из-за него до тридцати пяти секунд.
+        await reconciler.finishAdopting()
         XCTAssertTrue(timeline.all.contains(.dnsCleanup(true)))
     }
 
@@ -350,6 +371,7 @@ final class TunnelReconcilerTests: XCTestCase {
         // `discard()` вызывается при остановке, а её не было.
         await attach()
         await reconciler.adopt()
+        await reconciler.finishAdopting()
 
         XCTAssertTrue(timeline.all.contains(.dnsCleanup(false)))
         XCTAssertTrue(timeline.all.contains(.vaultDiscard),

@@ -60,6 +60,13 @@ engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: guard pendingLi
 engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: if line.contains("FATAL") { lastFatal = line } :: if false { lastFatal = line } :: последняя строка FATAL запоминается на лету
 engine :: Sources/AwgEngineCore/Transport/SocketServer.swift :: if !recentLog.isEmpty, let replay = encode(.log(recentLog)) { connection.send(replay) } :: if false, let replay = encode(.log(recentLog)) { connection.send(replay) } :: повтор недавнего журнала новому подписчику
 engine :: Sources/AwgEngineCore/Transport/SocketServer.swift :: recentLog.removeFirst(recentLog.count - Self.logReplayLines) :: () :: предел на буфер повтора журнала
+app/Modules :: Sources/AwgInfrastructure/Engine/EngineInstaller.swift :: mkdir -p \(quote(Names.installDir)) :: launchctl bootout system/dev.awgroute.engine 2>/dev/null || true :: работающее не трогается, пока не готово новое
+app/Modules :: Sources/AwgInfrastructure/Engine/EngineInstaller.swift :: if [ -z "$legacy_pid" ] || ! kill -0 "$legacy_pid" 2>/dev/null; then :: if true; then :: pid-файл живого backend'а не удаляется
+app/Modules :: Sources/AwgInfrastructure/Engine/EngineInstaller.swift :: cat > \(quote(stage))/plist <<'AWGROUTE_LAUNCHD_JOB' :: cat > \(quote(stage))/plist <<AWGROUTE_LAUNCHD_JOB :: задание launchd не подставляется оболочкой
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: await moveDNSOverrideIfPrimaryChanged() :: () :: перенос DNS-override при смене primary-сервиса
+engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: for key in order where key != "ServerAddresses" && key != "SearchDomains" { :: for key in [String]() { :: прочие ключи словаря DNS переживают подмену
+engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: && entry.values.allSatisfy(Self.isValidDictionaryValue) :: && true :: проверка значений прочих ключей перед подстановкой в DSL
+engine :: Sources/AwgEngineCore/Transport/Connection.swift :: await previous?.value :: () :: порядок команд в пределах соединения
 
 # ── Известно НЕ покрытое ──
 #

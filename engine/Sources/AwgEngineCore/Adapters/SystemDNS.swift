@@ -47,6 +47,32 @@ actor SystemDNS: SystemDNSControlling {
         /// раньше сохранялись только адреса, и настроенные пользователем домены
         /// пропадали после первого же отключения.
         var searchDomains: [String]?
+        /// Всё прочее из того же словаря: `SupplementalMatchDomains`, `SearchOrder`,
+        /// `ServerPort` и что там ещё окажется.
+        ///
+        /// `d.init` собирает словарь с нуля, поэтому незаписанное исчезает. Раньше
+        /// сохранялись только серверы и домены, и остальные ключи пропадали при
+        /// первом же подключении, не возвращаясь и при откате. Ровно тот дефект,
+        /// который однажды уже чинили для доменов поиска, — на оставшихся ключах.
+        var preserved: [Preserved] = []
+    }
+
+    /// Ключ словаря DNS, который мы не трогаем, но обязаны сохранить.
+    struct Preserved: Codable, Equatable, Sendable {
+        var key: String
+        var values: [String]
+        /// Массив (`<array> { … }`) или одиночное значение.
+        var isArray: Bool
+    }
+
+    /// Сменился ли primary-сервис с момента подмены.
+    ///
+    /// Дешёвая проверка: одно чтение глобального состояния. Гоняется сторожем,
+    /// поэтому дороже быть не должна.
+    func primaryServiceChanged() async -> Bool {
+        guard let backup = readBackup() else { return false }
+        guard let current = await primaryServiceID() else { return false }
+        return current != backup.serviceID
     }
 
     // MARK: - Применение
@@ -62,19 +88,22 @@ actor SystemDNS: SystemDNSControlling {
 
         let original: OriginalState
         var searchDomains: [String]?
+        var preserved: [Preserved] = []
         if let existing = readBackup() {
             if existing.serviceID == serviceID {
                 // Тот же primary — исходное состояние оставляем как есть, чтобы
                 // повторный apply не запомнил как «исходные» наши же значения.
                 original = existing.original
                 searchDomains = existing.searchDomains
+                preserved = existing.preserved
             } else {
                 // Сменился primary (Wi-Fi → Ethernet): сначала откатываем override
                 // на прежнем сервисе, иначе он застрянет там до перезагрузки.
                 log.info("primary service changed \(existing.serviceID) → \(serviceID), restoring the old one")
                 guard await restoreOnService(existing.serviceID,
                                              original: existing.original,
-                                             searchDomains: existing.searchDomains) else {
+                                             searchDomains: existing.searchDomains,
+                                             preserved: existing.preserved) else {
                     // Резерв НЕ перезаписываем идентификатором нового сервиса:
                     // иначе на прежнем интерфейсе остаётся наш DNS без единой
                     // записи о том, что там было, и починить это можно только
@@ -84,22 +113,23 @@ actor SystemDNS: SystemDNSControlling {
                         detail: "cannot restore the previous service \(existing.serviceID); "
                               + "keeping its backup instead of overwriting it")
                 }
-                (original, searchDomains) = await readCurrentDNS(serviceID: serviceID)
+                (original, searchDomains, preserved) = await readCurrentDNS(serviceID: serviceID)
             }
         } else {
-            (original, searchDomains) = await readCurrentDNS(serviceID: serviceID)
+            (original, searchDomains, preserved) = await readCurrentDNS(serviceID: serviceID)
         }
 
         do {
             try saveBackup(Backup(serviceID: serviceID, original: original,
-                                  searchDomains: searchDomains))
+                                  searchDomains: searchDomains, preserved: preserved))
         } catch {
             throw .dnsOverrideFailed(detail: "cannot persist DNS backup: \(error)")
         }
 
         // Домены поиска сохраняем и во время подмены: к выбору резолвера они
         // отношения не имеют, а их пропажа ломает короткие имена в локальной сети.
-        guard await setDNS(serviceID: serviceID, servers: validated, searchDomains: searchDomains) else {
+        guard await setDNS(serviceID: serviceID, servers: validated,
+                           searchDomains: searchDomains, preserved: preserved) else {
             throw .dnsOverrideFailed(detail: "scutil refused to apply the override")
         }
         await flushCache()
@@ -110,7 +140,8 @@ actor SystemDNS: SystemDNSControlling {
         guard let backup = readBackup() else { return }
         guard await restoreOnService(backup.serviceID,
                                      original: backup.original,
-                                     searchDomains: backup.searchDomains) else {
+                                     searchDomains: backup.searchDomains,
+                                     preserved: backup.preserved) else {
             // Резерв НЕ удаляем: иначе исходное состояние потеряно навсегда, и
             // следующий запуск уже не починит.
             log.warn("keeping the DNS backup for a retry: restore did not apply")
@@ -164,6 +195,19 @@ actor SystemDNS: SystemDNSControlling {
         return s.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_" }
     }
 
+    /// Имя ключа словаря. Буквы и цифры — всё, что бывает у ключей configd.
+    static func isValidDictionaryKey(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 64 && s.allSatisfy { $0.isLetter || $0.isNumber }
+    }
+
+    /// Значение, уезжающее аргументом в DSL scutil. Пробел разделяет элементы
+    /// массива, перевод строки — команды, поэтому ни того, ни другого.
+    static func isValidDictionaryValue(_ s: String) -> Bool {
+        guard !s.isEmpty, s.count <= 253 else { return false }
+        return s.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-"
+                                          || $0 == "_" || $0 == ":" }
+    }
+
     // MARK: - Разговор со scutil
 
     /// Восстановить конкретный сервис. Возвращает false, если не применилось —
@@ -172,16 +216,19 @@ actor SystemDNS: SystemDNSControlling {
     /// «исходный» уже наш VPN-DNS.
     private func restoreOnService(_ serviceID: String,
                                   original: OriginalState,
-                                  searchDomains: [String]?) async -> Bool {
+                                  searchDomains: [String]?,
+                                  preserved: [Preserved]) async -> Bool {
         switch original {
-        case .noOverride where !(searchDomains ?? []).isEmpty:
-            // Серверов не было, а домены были: убираем только серверы. `remove`
-            // снёс бы словарь целиком вместе с доменами.
-            return await setDNS(serviceID: serviceID, servers: [], searchDomains: searchDomains)
+        case .noOverride where !(searchDomains ?? []).isEmpty || !preserved.isEmpty:
+            // Серверов не было, а домены или прочие ключи были: убираем только
+            // серверы. `remove` снёс бы словарь целиком вместе с ними.
+            return await setDNS(serviceID: serviceID, servers: [],
+                                searchDomains: searchDomains, preserved: preserved)
         case .noOverride:
             return await removeDNS(serviceID: serviceID)
         case .hadServers(let servers):
-            return await setDNS(serviceID: serviceID, servers: servers, searchDomains: searchDomains)
+            return await setDNS(serviceID: serviceID, servers: servers,
+                                searchDomains: searchDomains, preserved: preserved)
         }
     }
 
@@ -214,34 +261,60 @@ actor SystemDNS: SystemDNSControlling {
     ///         0 : 192.168.3.1
     ///       }
     ///     }
-    private func readCurrentDNS(serviceID: String) async -> (OriginalState, [String]?) {
+    private func readCurrentDNS(serviceID: String) async -> (OriginalState, [String]?, [Preserved]) {
         let entry = await readEntry(serviceID: serviceID)
-        return (entry.servers.isEmpty ? .noOverride : .hadServers(entry.servers), entry.domains)
+        return (entry.servers.isEmpty ? .noOverride : .hadServers(entry.servers),
+                entry.domains, entry.preserved)
     }
 
     /// Сырое содержимое ключа. `present == false` — ключа нет.
-    private func readEntry(serviceID: String) async -> (servers: [String], domains: [String]?, present: Bool) {
+    private func readEntry(serviceID: String) async
+        -> (servers: [String], domains: [String]?, preserved: [Preserved], present: Bool) {
         let output = await scutil("show Setup:/Network/Service/\(serviceID)/DNS\n") ?? ""
         if output.contains("No such key") || output.trimmingCharacters(in: .whitespaces).isEmpty {
-            return ([], nil, false)
+            return ([], nil, [], false)
         }
         var arrays: [String: [String]] = [:]
+        var scalars: [(String, String)] = []
+        var order: [String] = []
         var current: String?
         for raw in output.split(separator: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line == "}" { current = nil; continue }
             if line.hasSuffix("{"), let name = line.split(separator: ":").first {
                 let key = name.trimmingCharacters(in: .whitespaces)
-                if !key.isEmpty, key != "<dictionary>" { current = key }
+                if !key.isEmpty, key != "<dictionary>" {
+                    current = key
+                    order.append(key)
+                }
                 continue
             }
-            // "0 : 1.2.3.4" — элемент. maxSplits 1, чтобы не порезать IPv6 по ':'.
-            guard let name = current,
-                  let value = line.split(separator: ":", maxSplits: 1).last else { continue }
+            // "0 : 1.2.3.4" — элемент массива. maxSplits 1, чтобы не порезать IPv6.
+            guard let value = line.split(separator: ":", maxSplits: 1).last else { continue }
             let trimmed = value.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty { arrays[name, default: []].append(trimmed) }
+            guard !trimmed.isEmpty else { continue }
+            if let name = current {
+                arrays[name, default: []].append(trimmed)
+            } else if let key = line.split(separator: ":", maxSplits: 1).first {
+                // Одиночное значение верхнего уровня: "ServerPort : 53".
+                let name = key.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty, name != "<dictionary>" {
+                    scalars.append((name, trimmed))
+                    order.append(name)
+                }
+            }
         }
-        return (arrays["ServerAddresses"] ?? [], arrays["SearchDomains"], true)
+
+        // Наши два ключа записываются заново; всё остальное несём как есть.
+        var preserved: [Preserved] = []
+        for key in order where key != "ServerAddresses" && key != "SearchDomains" {
+            if let values = arrays[key] {
+                preserved.append(Preserved(key: key, values: values, isArray: true))
+            } else if let value = scalars.first(where: { $0.0 == key })?.1 {
+                preserved.append(Preserved(key: key, values: [value], isArray: false))
+            }
+        }
+        return (arrays["ServerAddresses"] ?? [], arrays["SearchDomains"], preserved, true)
     }
 
     /// `d.init` / `d.add` / `set` — стандартная последовательность записи в
@@ -253,13 +326,23 @@ actor SystemDNS: SystemDNSControlling {
     /// путь до записи один, и делать исключение — значит держать в голове, какой из
     /// вызовов «доверенный». Отфильтрованное всё равно не было бы валидным
     /// `ServerAddresses`.
-    private func setDNS(serviceID: String, servers: [String], searchDomains: [String]?) async -> Bool {
+    private func setDNS(serviceID: String, servers: [String], searchDomains: [String]?,
+                        preserved: [Preserved] = []) async -> Bool {
         let addresses = servers.filter(Self.isValidAddress)
         let domains = (searchDomains ?? []).filter(Self.isValidSearchDomain)
+        // Прочие ключи пришли от configd, но записываются тем же DSL — значит
+        // проверяются наравне со всем остальным. Исключений «доверенных» вызовов
+        // здесь нет: держать в голове, какой путь безопасен, уже однажды стоило
+        // повышения привилегий.
+        let others = preserved.filter { entry in
+            Self.isValidDictionaryKey(entry.key)
+                && !entry.values.isEmpty
+                && entry.values.allSatisfy(Self.isValidDictionaryValue)
+        }
 
         // Пустой словарь — это не отсутствие записи: configd продолжает считать его
         // override'ом. Раз писать нечего, ключ надо снимать.
-        guard !addresses.isEmpty || !domains.isEmpty else {
+        guard !addresses.isEmpty || !domains.isEmpty || !others.isEmpty else {
             return await removeDNS(serviceID: serviceID)
         }
 
@@ -269,6 +352,11 @@ actor SystemDNS: SystemDNSControlling {
         }
         if !domains.isEmpty {
             script += "d.add SearchDomains * \(domains.joined(separator: " "))\n"
+        }
+        for entry in others {
+            script += entry.isArray
+                ? "d.add \(entry.key) * \(entry.values.joined(separator: " "))\n"
+                : "d.add \(entry.key) \(entry.values[0])\n"
         }
         script += "set Setup:/Network/Service/\(serviceID)/DNS\nquit\n"
         guard await scutil(script) != nil else { return false }

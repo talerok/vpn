@@ -227,6 +227,37 @@ final class SocketServerTests: XCTestCase {
         wait(for: [closed], timeout: 2)
     }
 
+    func testCommandsFromOneConnectionApplyInOrder() throws {
+        // Раньше на каждое сообщение заводилась независимая задача, и порядок их
+        // попадания в актор ничем не задавался: «выключить», а следом «включить»
+        // могли примениться наоборот. Желаемое состояние липкое и переживает всё,
+        // поэтому перевёрнутое намерение остаётся навсегда.
+        let seen = Order()
+        startServer { command in
+            // Первая команда нарочно медленнее второй: без очереди вторая обгонит.
+            if case .setDesired(.down) = command { try? await Task.sleep(for: .milliseconds(200)) }
+            seen.add(command)
+            return .accepted(Sample.snapshot())
+        }
+
+        let client = try Client(path: path)
+        try client.send(.init(command: .setDesired(.down)))
+        try client.send(.init(command: .query))
+        Thread.sleep(forTimeInterval: 1.0)
+
+        XCTAssertEqual(seen.commands.count, 2)
+        guard case .setDesired = seen.commands.first else {
+            return XCTFail("порядок команд одного соединения перевернулся: \(seen.commands)")
+        }
+    }
+
+    private final class Order: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [EngineProtocol.Command] = []
+        var commands: [EngineProtocol.Command] { lock.withLock { storage } }
+        func add(_ command: EngineProtocol.Command) { lock.withLock { storage.append(command) } }
+    }
+
     // MARK: - Помощники
 
     private static func listeningSocket(at path: String) -> Int32 {

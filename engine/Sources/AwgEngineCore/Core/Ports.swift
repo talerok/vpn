@@ -35,6 +35,13 @@ enum BackendState: Equatable, Sendable {
 /// Системный DNS.
 protocol SystemDNSControlling: Sendable {
     func apply(servers: [String]) async throws(EngineFault)
+    /// Не сменился ли primary-сервис под уже применённым override'ом.
+    ///
+    /// Wi-Fi → Ethernet на живом туннеле сверку не запускает: путь как был
+    /// пригоден, так и остался, а перенос override'а умеет только `apply`. Итог —
+    /// наш DNS остаётся на сервисе, который больше не primary, новый primary
+    /// резолвит через провайдера, и ни туннель, ни интерфейс об этом не сообщают.
+    func primaryServiceChanged() async -> Bool
     func restore() async
     /// Снять «осиротевший» override, оставшийся от прошлого запуска без живого backend'а.
     func cleanupOrphan(backendIsAlive: Bool) async

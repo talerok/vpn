@@ -117,9 +117,16 @@ actor TunnelReconciler {
     /// Демон переживает и собственный перезапуск, и перезапуск приложения. Если
     /// backend жив — принимаем его как факт; если нет, а системный DNS остался
     /// подменённым, снимаем override: он без туннеля не просто бесполезен, а вреден.
+    /// Быстрая часть подхвата: только то, без чего нельзя принимать команды.
+    ///
+    /// Медленное вынесено в `finishAdopting()` и делается уже при открытом сокете.
+    /// Раньше здесь же стояли запуск бинаря за версией (таймаут 5 с) и уборка
+    /// осиротевшего override'а (до трёх вызовов `scutil` по 10 с плюс
+    /// `dscacheutil` и `killall` по 5 с) — до тридцати пяти секунд, в течение
+    /// которых launchd-сокет слушает, но никто не принимает. Приложение упиралось
+    /// в собственный таймаут и показывало «движок не отвечает» на здоровом движке.
     func adopt() async {
         await backend.adoptExisting()
-        backendVersion = await backend.version()
         let state = await backend.poll()
         if case .running(let pid) = state {
             phase = .up(pid: pid, since: now())
@@ -146,7 +153,15 @@ actor TunnelReconciler {
             // и падение, и перезагрузку, вопреки заявленному «секрета в покое нет».
             vault.discard()
         }
-        await dns.cleanupOrphan(backendIsAlive: state.isRunning)
+        publish()
+    }
+
+    /// Медленный хвост подхвата: версия backend'а и уборка чужого override'а.
+    /// Идёт уже при открытом сокете — управлять туннелем это не мешает.
+    func finishAdopting() async {
+        let alive = await backend.poll().isRunning
+        await dns.cleanupOrphan(backendIsAlive: alive)
+        backendVersion = await backend.version()
         publish()
     }
 
@@ -234,6 +249,7 @@ actor TunnelReconciler {
     /// только спросив.
     func tick() async {
         guard !suspended else { return }
+        await moveDNSOverrideIfPrimaryChanged()
         if case .up = phase {
             let state = await backend.poll()
             // Фаза читалась ДО ожидания. За это время пользователь мог заказать
@@ -503,6 +519,24 @@ actor TunnelReconciler {
         attempt = 0
         setPhase(.up(pid: pid, since: now()))
         return true
+    }
+
+    /// Перенести DNS-override, если система сменила primary-сервис.
+    ///
+    /// Wi-Fi → Ethernet при поднятом туннеле не порождает ни отказа, ни события о
+    /// потере пути: сверке нечего замечать. А override остаётся прописанным
+    /// сервису, который больше не primary, — новый резолвит через провайдера.
+    /// Утечка DNS без единого признака в интерфейсе.
+    private func moveDNSOverrideIfPrimaryChanged() async {
+        guard case .up = phase, desired.isUp else { return }
+        guard await dns.primaryServiceChanged() else { return }
+        guard case .up(let spec) = desired else { return }
+        log.info("primary network service changed under a live tunnel — moving the DNS override")
+        do {
+            try await dns.apply(servers: DNSPolicy.systemOverride(profileDNS: spec.config.interface.dns))
+        } catch {
+            log.warn("cannot move the DNS override: \(error)")
+        }
     }
 
     /// Собран ли работающий туннель ровно из этой спеки.

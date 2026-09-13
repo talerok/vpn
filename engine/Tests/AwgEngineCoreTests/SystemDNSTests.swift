@@ -177,6 +177,18 @@ final class SystemDNSTests: XCTestCase {
         }
     }
 
+    func testAChangedPrimaryServiceIsNoticed() async throws {
+        scutil.seed(service, .init(servers: ["192.168.1.1"]))
+        try await dns.apply(servers: ["1.1.1.1"])
+
+        var changed = await dns.primaryServiceChanged()
+        XCTAssertFalse(changed)
+
+        scutil.primaryIPv4 = "SVC-B"
+        changed = await dns.primaryServiceChanged()
+        XCTAssertTrue(changed, "Wi-Fi → Ethernet под живым туннелем надо заметить")
+    }
+
     // MARK: - Восстановление
 
     func testRestoreRemovesTheKeyWhenThereWasNoOverride() async throws {
@@ -201,6 +213,44 @@ final class SystemDNSTests: XCTestCase {
 
         XCTAssertEqual(scutil.entry(service)?.servers, ["1.1.1.1"], "ключ никуда не делся")
         XCTAssertTrue(backupExists, "резерв нужен для следующей попытки")
+    }
+
+    func testOtherKeysOfTheDictionarySurviveTheOverride() async throws {
+        // `d.init` собирает словарь с нуля, поэтому всё незаписанное исчезает. Тот
+        // же дефект однажды чинили для доменов поиска — на оставшихся ключах он
+        // остался: `SupplementalMatchDomains` и `ServerPort` пропадали при первом
+        // же подключении и не возвращались при откате.
+        scutil.seed(service, .init(servers: ["192.168.1.1"],
+                                   other: ["SupplementalMatchDomains": ["corp.example", "vpn.example"],
+                                           "ServerPort": ["53"]]))
+        try await dns.apply(servers: ["1.1.1.1"])
+
+        XCTAssertEqual(scutil.entry(service)?.servers, ["1.1.1.1"])
+        XCTAssertEqual(scutil.entry(service)?.other["SupplementalMatchDomains"],
+                       ["corp.example", "vpn.example"], "чужие ключи обязаны пережить подмену")
+        XCTAssertEqual(scutil.entry(service)?.other["ServerPort"], ["53"])
+
+        await dns.restore()
+        XCTAssertEqual(scutil.entry(service)?.servers, ["192.168.1.1"])
+        XCTAssertEqual(scutil.entry(service)?.other["ServerPort"], ["53"])
+    }
+
+    func testAValueThatCouldInjectACommandIsDroppedRatherThanWritten() async throws {
+        // Прочие ключи приходят от configd, но уезжают тем же DSL. Исключений
+        // «доверенных» вызовов здесь нет: держать в голове, какой путь безопасен,
+        // уже однажды стоило повышения привилегий.
+        //
+        // Пробел, а не перевод строки: в DSL пробел разделяет элементы массива, и
+        // такое значение перевело бы `d.add` на другой ключ. Перевод строки до
+        // проверки не доживает — его отсекает разбор, — то есть проверял бы этот
+        // тест разбор, а не проверку.
+        scutil.seed(service, .init(servers: ["192.168.1.1"],
+                                   other: ["Evil": ["ok Pwned"]]))
+        try await dns.apply(servers: ["1.1.1.1"])
+
+        XCTAssertFalse(scutil.scripts.contains { $0.contains("Evil") },
+                       scutil.scripts.joined(separator: "\n---\n"))
+        XCTAssertNil(scutil.entry(service)?.other["Evil"])
     }
 
     func testRestoreKeepsDomainsWhenOnlyDomainsWereConfigured() async throws {

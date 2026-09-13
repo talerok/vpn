@@ -234,7 +234,9 @@ final class SocketServer: SnapshotSink, @unchecked Sendable {
         }
         guard let handler else { return }
 
-        Task { [weak self] in
+        // В очередь СОЕДИНЕНИЯ, а не в независимую задачу: две быстрые команды
+        // подряд иначе могут примениться в обратном порядке.
+        connection.enqueue { [weak self] in
             let result = await handler(message.command)
             self?.reply(result, id: message.id, on: connection)
         }

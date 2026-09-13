@@ -82,17 +82,16 @@ public struct SystemEngineInstaller: EngineLifecycle {
             throw .missingBundledResource(name: "dev.awgroute.engine.plist.template")
         }
 
-        let plistURL: URL
+        let plist: String
         do {
-            plistURL = try Self.renderPlist(from: templateURL)
+            plist = try Self.renderPlist(from: templateURL)
         } catch {
             throw .privilegedCommandFailed(detail: "cannot prepare the launchd job: \(error)")
         }
-        defer { try? FileManager.default.removeItem(at: plistURL) }
 
         try await runPrivileged(Self.installScript(engine: engineSource,
                                                    backend: backendSource,
-                                                   plist: plistURL))
+                                                   plist: plist))
 
         // launchd создаёт сокет ещё до запуска демона (активация по сокету), но
         // небольшой запас на задержку не помешает.
@@ -120,15 +119,53 @@ public struct SystemEngineInstaller: EngineLifecycle {
     // MARK: - Скрипты
 
     /// Один блок на всю операцию: цель — атомарная установка за один пароль.
-    private static func installScript(engine: URL, backend: URL, plist: URL) -> String {
+    ///
+    /// Порядок здесь — не стиль, а единственная защита от полуустановленной
+    /// системы. Раньше скрипт с `set -eu` начинался с `bootout`, и любой отказ
+    /// дальше (нет места под 46 МБ backend'а, launchd отверг задание) оставлял
+    /// машину без движка — но с подменёнными ключами scutil, то есть без
+    /// резолвинга вообще, до следующего удачного старта.
+    ///
+    /// Теперь всё новое готовится в стороне, и работающее трогается только после
+    /// того, как готово всё. Подмена — переименованием: оно атомарно и не даёт
+    /// ETXTBSY на работающем исполняемом файле. Прежнее задание сохраняется, и при
+    /// отказе `bootstrap` возвращается назад.
+    static func installScript(engine: URL, backend: URL, plist: String) -> String {
         typealias Names = EngineProtocol.Names
         typealias Legacy = EngineProtocol.Names.Legacy
+        let stage = Names.installDir + "/.awgroute-staging"
         return """
         set -eu
 
-        # Наследие v1: демон назывался helper и жил под другим ярлыком. Если его не
-        # снести, в системе окажутся два демона, каждый со своим сокетом, и оба будут
-        # пытаться управлять backend'ом.
+        # ── 1. Готовим новое, не трогая работающее ──────────────────────────────
+        mkdir -p \(quote(Names.installDir))
+        rm -rf \(quote(stage))
+        mkdir -p \(quote(stage))
+        trap 'rm -rf \(quote(stage))' EXIT
+
+        cp \(quote(engine.path)) \(quote(stage))/engine
+        # Backend переезжает в root-only каталог рядом с движком: путь бандла
+        # доступен на запись администратору, а в ~/Applications — и пользователю.
+        cp \(quote(backend.path)) \(quote(stage))/backend
+        # Задание вкладывается прямо сюда. Через файл во временном каталоге оно
+        # ехало с окном, в котором его подменяет любой процесс владельца, — то есть
+        # произвольный root-job. Разделитель закавычен: подстановок не происходит.
+        cat > \(quote(stage))/plist <<'AWGROUTE_LAUNCHD_JOB'
+        \(plist)
+        AWGROUTE_LAUNCHD_JOB
+
+        chown root:wheel \(quote(stage))/engine \(quote(stage))/backend \(quote(stage))/plist
+        chmod 755 \(quote(stage))/engine \(quote(stage))/backend
+        chmod 644 \(quote(stage))/plist
+
+        # ── 2. Только теперь останавливаем работающее ───────────────────────────
+        if [ -f \(quote(Names.launchDaemonPlist)) ]; then
+          cp -p \(quote(Names.launchDaemonPlist)) \(quote(stage))/plist.previous
+        fi
+
+        # Наследие v1: демон назывался helper и жил под другим ярлыком. Не снести —
+        # в системе окажутся два демона, каждый со своим сокетом, и оба будут
+        # управлять backend'ом.
         launchctl bootout system/\(Legacy.helperLabel) 2>/dev/null || true
         rm -f \(quote(Legacy.helperPlist)) \(quote(Legacy.helperBinary)) \(quote(Legacy.helperSocket))
         rm -rf \(quote(Legacy.helperStateDir))
@@ -140,40 +177,47 @@ public struct SystemEngineInstaller: EngineLifecycle {
         # созданный файл остаётся — проверено на живой установке.
         rm -f /var/log/awgroute-engine.stderr
 
-        # Backend прошлой сборки останавливаем сами.
+        # Backend прошлой сборки останавливаем сами и ДОЖИДАЕМСЯ смерти.
         #
-        # Движок, который им управлял, только что выгружен, а новый его не подхватит:
-        # путь к бинарю изменился, и проверка «это точно наш процесс» его отвергнет.
-        # Иначе после обновления в системе остаётся туннель, которым не управляет
-        # никто, — и подменённый им системный DNS снимать тоже некому.
-        # Имя процесса сверяем: pid мог быть переиспользован системой.
+        # Движок, который им управлял, только что выгружен, а новый его не
+        # подхватит: путь к бинарю изменился, и проверка «это точно наш процесс»
+        # его отвергнет. Без ожидания и с безусловным удалением pid-файла в системе
+        # оставался туннель, которым не управляет никто: ни остановить, ни снять
+        # подменённый им DNS. Имя процесса сверяем — pid мог быть переиспользован.
         legacy_pid=$(cat \(quote(EngineProtocol.Paths.pidFile)) 2>/dev/null || true)
         if [ -n "$legacy_pid" ] && ps -p "$legacy_pid" -o comm= 2>/dev/null | grep -q 'amnezia-box'; then
           kill "$legacy_pid" 2>/dev/null || true
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            kill -0 "$legacy_pid" 2>/dev/null || break
+            sleep 0.5
+          done
+          if kill -0 "$legacy_pid" 2>/dev/null; then
+            kill -9 "$legacy_pid" 2>/dev/null || true
+            sleep 0.5
+          fi
         fi
-        rm -f \(quote(EngineProtocol.Paths.pidFile))
+        # Файл убираем, только когда процесса действительно нет: иначе ссылка на
+        # живой backend теряется навсегда.
+        if [ -z "$legacy_pid" ] || ! kill -0 "$legacy_pid" 2>/dev/null; then
+          rm -f \(quote(EngineProtocol.Paths.pidFile))
+        fi
 
-        mkdir -p \(quote(Names.installDir))
-        # Сначала unlink, потом копирование. Перезапись работающего исполняемого файла
-        # даёт ETXTBSY, и обновление падало бы ровно тогда, когда туннель поднят.
-        # Работающий процесс при этом продолжает жить на прежнем inode.
-        rm -f \(quote(Names.installedEngine)) \(quote(Names.installedBackend))
-        cp \(quote(engine.path)) \(quote(Names.installedEngine))
-        # Backend переезжает в root-only каталог рядом с движком.
-        #
-        # Раньше движок запускал его прямо из бандла приложения. Этот путь доступен
-        # на запись администратору, а если приложение лежит в ~/Applications — и
-        # обычному пользователю: подменив файл, можно было заставить root выполнить
-        # что угодно. Заодно расходились версии — приложение проверяло конфиг своей
-        # копией, движок запускал другую.
-        cp \(quote(backend.path)) \(quote(Names.installedBackend))
-        chown root:wheel \(quote(Names.installedEngine)) \(quote(Names.installedBackend))
-        chmod 755 \(quote(Names.installedEngine)) \(quote(Names.installedBackend))
+        # ── 3. Подмена и запуск ─────────────────────────────────────────────────
+        # Переименование, а не «удалить и скопировать»: атомарно, и работающий
+        # процесс продолжает жить на прежнем inode вместо ETXTBSY.
+        mv -f \(quote(stage))/engine \(quote(Names.installedEngine))
+        mv -f \(quote(stage))/backend \(quote(Names.installedBackend))
+        mv -f \(quote(stage))/plist \(quote(Names.launchDaemonPlist))
 
-        cp \(quote(plist.path)) \(quote(Names.launchDaemonPlist))
-        chown root:wheel \(quote(Names.launchDaemonPlist))
-        chmod 644 \(quote(Names.launchDaemonPlist))
-        launchctl bootstrap system \(quote(Names.launchDaemonPlist))
+        if ! launchctl bootstrap system \(quote(Names.launchDaemonPlist)); then
+          # Откат: возвращаем прежнее задание, чтобы машина не осталась без движка
+          # и с подменённым DNS.
+          if [ -f \(quote(stage))/plist.previous ]; then
+            mv -f \(quote(stage))/plist.previous \(quote(Names.launchDaemonPlist))
+            launchctl bootstrap system \(quote(Names.launchDaemonPlist)) || true
+          fi
+          exit 1
+        fi
         """
     }
 
@@ -181,7 +225,7 @@ public struct SystemEngineInstaller: EngineLifecycle {
     ///
     /// Прошлая версия оставляла каталог состояния, pid-файл, лог и резервную копию
     /// DNS — то есть «удалила», но следы работы root-процесса на диске сохранила.
-    private static var uninstallScript: String {
+    static var uninstallScript: String {
         typealias Names = EngineProtocol.Names
         typealias Paths = EngineProtocol.Paths
         return """
@@ -239,17 +283,19 @@ public struct SystemEngineInstaller: EngineLifecycle {
 
     /// Владелец подставляется в задание launchd при установке: демон один на машину,
     /// а сеанс — пользовательский, и движок обязан знать, чьи команды принимать.
-    private static func renderPlist(from template: URL) throws -> URL {
-        let text = try String(contentsOf: template, encoding: .utf8)
+    /// Возвращает ТЕКСТ задания, а не файл.
+    ///
+    /// Раньше отрендеренный plist писался в `$TMPDIR`, откуда root его копировал.
+    /// Между записью и копированием файл подменяется любым процессом владельца —
+    /// то есть произвольное задание launchd от root. Текст, вложенный в скрипт
+    /// закавыченным heredoc'ом, такого промежутка не имеет вовсе.
+    static func renderPlist(from template: URL) throws -> String {
+        try String(contentsOf: template, encoding: .utf8)
             .replacingOccurrences(of: "{{OWNER_UID}}", with: "\(getuid())")
             .replacingOccurrences(of: "{{OWNER_USER}}", with: NSUserName())
             .replacingOccurrences(of: "{{DAEMON_LABEL}}", with: EngineProtocol.Names.daemonLabel)
             .replacingOccurrences(of: "{{ENGINE_PATH}}", with: EngineProtocol.Names.installedEngine)
             .replacingOccurrences(of: "{{SOCKET_PATH}}", with: EngineProtocol.Names.socket)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(EngineProtocol.Names.daemonLabel).\(UUID().uuidString).plist")
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        return url
     }
 
     /// Считаем потоком: держать в памяти два образа по несколько десятков мегабайт

@@ -93,6 +93,36 @@ final class BackendOutputDrainTests: XCTestCase {
         XCTAssertTrue(onDisk.contains(config), onDisk)
     }
 
+    func testABackendWhosePidCannotBeRecordedIsStoppedRatherThanLeftRunning() async throws {
+        // Незаписанный pid-файл — не мелочь. После перезапуска демона подхват
+        // читает именно его: не найдя, демон считает backend мёртвым, снимает
+        // DNS-override при живом туннеле, а следующее подключение поднимает второй
+        // amnezia-box. Ссылки на первый при этом нет ни у кого — не остановить.
+        let config = directory + "/config.json"
+        FileManager.default.createFile(atPath: config, contents: Data("{}".utf8))
+
+        // pid-файл записать некуда: на его месте каталог.
+        let pidPath = directory + "/pid"
+        try FileManager.default.createDirectory(atPath: pidPath, withIntermediateDirectories: true)
+
+        let backend = BackendProcess(binary: "/bin/cat",   // не завершится сам
+                                     pidFile: pidPath,
+                                     logPath: directory + "/backend.log",
+                                     ownerUID: getuid(),
+                                     terminationGrace: .milliseconds(50),
+                                     runner: ProcessRunner(),
+                                     log: SilentLogger())
+        do {
+            _ = try await backend.start(configPath: config)
+            XCTFail("запуск без возможности запомнить pid обязан считаться неудачей")
+        } catch {
+            guard case .engineInternal = error else { return XCTFail("неожиданно: \(error)") }
+        }
+
+        let state = await backend.poll()
+        XCTAssertFalse(state.isRunning, "процесс, которым нельзя управлять, обязан быть остановлен")
+    }
+
     private final class Received: @unchecked Sendable {
         private let lock = NSLock()
         private var storage: [String] = []

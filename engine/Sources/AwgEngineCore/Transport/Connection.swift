@@ -37,6 +37,15 @@ final class Connection: @unchecked Sendable {
     /// к этому моменту пуст — дескриптор оставался бы открытым навсегда.
     private let descriptorOwner: DescriptorOwner
 
+    /// Команды одного соединения исполняются строго по очереди.
+    ///
+    /// Раньше на каждое сообщение заводилась независимая задача, и порядок их
+    /// попадания в актор ничем не задавался: «выключить», а следом «включить»
+    /// могли примениться наоборот. Желаемое состояние липкое и переживает всё,
+    /// поэтому перевёрнутое намерение остаётся навсегда, а не до следующего
+    /// события.
+    private var commandChain: Task<Void, Never>?
+
     /// Вызывается на очереди соединения для каждого разобранного сообщения.
     var onMessage: (@Sendable (Connection, Data) -> Void)?
     /// Соединение закрыто — сервер убирает его из списка.
@@ -103,6 +112,15 @@ final class Connection: @unchecked Sendable {
 
     func close() {
         queue.async { [weak self] in self?.closeNow() }
+    }
+
+    /// Поставить работу в очередь этого соединения. Вызывается с его очереди.
+    func enqueue(_ work: @escaping @Sendable () async -> Void) {
+        let previous = commandChain
+        commandChain = Task {
+            await previous?.value
+            await work()
+        }
     }
 
     // MARK: - Приватное (всё на очереди соединения)

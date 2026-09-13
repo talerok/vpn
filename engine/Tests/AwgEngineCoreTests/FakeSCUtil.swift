@@ -16,6 +16,8 @@ final class FakeSCUtil: CommandRunning, @unchecked Sendable {
     struct Entry: Equatable {
         var servers: [String] = []
         var domains: [String] = []
+        /// Прочие ключи словаря DNS: массивы и одиночные значения.
+        var other: [String: [String]] = [:]
     }
 
     private let lock = NSLock()
@@ -75,8 +77,14 @@ final class FakeSCUtil: CommandRunning, @unchecked Sendable {
                 let parts = line.split(separator: " ").map(String.init)
                 guard parts.count >= 3 else { continue }
                 let values = Array(parts.dropFirst(3))
-                if parts[1] == "ServerAddresses" { entry.servers = values }
-                if parts[1] == "SearchDomains" { entry.domains = values }
+                switch parts[1] {
+                case "ServerAddresses": entry.servers = values
+                case "SearchDomains":   entry.domains = values
+                default:
+                    // Прочие ключи словаря: их движок обязан пронести через подмену
+                    // и вернуть при откате.
+                    entry.other[parts[1]] = parts[2] == "*" ? values : [parts[2]]
+                }
             }
             store[key] = entry
             return .success()
@@ -104,6 +112,19 @@ final class FakeSCUtil: CommandRunning, @unchecked Sendable {
             text += "  SearchDomains : <array> {\n"
             for (index, value) in entry.domains.enumerated() { text += "    \(index) : \(value)\n" }
             text += "  }\n"
+        }
+        // Живой scutil печатает одиночные значения строкой «Ключ : значение», а
+        // массивы — блоком. Модель обязана уметь обе формы: иначе разбор проверялся
+        // бы только на той, которую сам же и породил.
+        for key in entry.other.keys.sorted() {
+            let values = entry.other[key] ?? []
+            if values.count == 1 {
+                text += "  \(key) : \(values[0])\n"
+            } else {
+                text += "  \(key) : <array> {\n"
+                for (index, value) in values.enumerated() { text += "    \(index) : \(value)\n" }
+                text += "  }\n"
+            }
         }
         text += "}\n"
         return text

@@ -62,6 +62,11 @@ public enum EngineBootstrap {
             // Соединения, пришедшие раньше, ждут в очереди launchd и ничего не теряют.
             await reconciler.adopt()
 
+            // Медленный хвост подхвата — уже при открытом сокете. См. комментарий
+            // к `adopt()`: раньше он стоял здесь же и держал сокет молчащим до
+            // тридцати пяти секунд.
+            Task { await reconciler.finishAdopting() }
+
             server.start(listenFD: listener) { command in
                 switch command {
                 case .query:

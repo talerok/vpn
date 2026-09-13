@@ -44,6 +44,11 @@ final class Timeline: @unchecked Sendable {
 
     func count(_ event: Event) -> Int { all.filter { $0 == event }.count }
 
+    /// Сколько раз применялся DNS-override, безразлично к адресам.
+    var dnsApplies: Int {
+        all.filter { if case .dnsApply = $0 { return true } else { return false } }.count
+    }
+
     /// Случилось ли `first` раньше `second`. nil, если хотя бы одного не было.
     func precedes(_ first: Event, _ second: Event) -> Bool? {
         let events = all
@@ -160,6 +165,11 @@ actor FakeDNS: SystemDNSControlling {
     func cleanupOrphan(backendIsAlive: Bool) async { timeline.record(.dnsCleanup(backendIsAlive)) }
 
     func set(applyFailure: EngineFault?) { self.applyFailure = applyFailure }
+
+    /// Сменился ли primary-сервис. Ставится тестом.
+    var primaryChanged = false
+    func set(primaryChanged: Bool) { self.primaryChanged = primaryChanged }
+    func primaryServiceChanged() async -> Bool { primaryChanged }
 }
 
 // MARK: - Хранилище конфига
