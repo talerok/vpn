@@ -183,6 +183,14 @@ final class SocketServer: SnapshotSink, @unchecked Sendable {
             log.error("getsockopt(LOCAL_PEERCRED) failed: errno=\(errno)")
             return false
         }
+        // Длину сверяем отдельно от версии. Проверка версии говорит о раскладке
+        // структуры, но не о том, что ядро заполнило её целиком: укороченный ответ
+        // оставил бы хвост нулевым, и отказ держался бы лишь на том, что нулевой
+        // `cr_uid` — это root, а не владелец. Держаться должен на проверке.
+        guard length == socklen_t(MemoryLayout<xucred>.size) else {
+            log.error("LOCAL_PEERCRED returned \(length) bytes, expected \(MemoryLayout<xucred>.size) — rejecting")
+            return false
+        }
         guard credentials.cr_version == kXUCRED_VERSION else {
             // Раскладка структуры не та, что мы ожидаем: cr_uid прочитался бы не
             // оттуда, и проверка владельца стала бы проверкой случайного числа.
