@@ -228,7 +228,8 @@ actor TunnelReconciler {
 
         // Сверка побайтная: рендер детерминирован, и совпадение означает, что
         // работающий процесс запущен ровно из этой спеки.
-        guard adoptRunningTunnelMatches(spec) else {
+        let runningTunnelIsThisSpec = adoptRunningTunnelMatches(spec)
+        guard runningTunnelIsThisSpec else {
             log.info("refusing to claim the running tunnel as '\(spec.profileName)': it does not match")
             return .failure(.doesNotMatchRunningTunnel)
         }

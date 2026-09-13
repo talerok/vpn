@@ -17,9 +17,6 @@
 #
 engine :: Sources/AwgEngineCore/Transport/SocketServer.swift :: credentials.cr_uid == ownerUID :: true :: проверка UID пира на сокете демона
 engine :: Sources/AwgEngineCore/Transport/Connection.swift :: inbound.count > EngineProtocol.maxMessageBytes :: false :: предел на размер входящего сообщения
-engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: guard info.st_nlink == 1 else { :: if false { :: отказ от файла с несколькими ссылками (повышение привилегий)
-engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: guard info.st_uid == ownerUID else { :: if false { :: отказ от чужого файла лога
-engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: common | O_NONBLOCK :: common :: неблокирующее открытие лога (зависание демона на канале)
 
 engine :: Sources/AwgEngineCore/Transport/SocketServer.swift :: guard current < Self.maxConnections :: guard true :: предел на число соединений с демоном
 
@@ -36,16 +33,14 @@ engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: adopted = (genera
 # ── секреты и система ──
 engine :: Sources/AwgEngineCore/Adapters/EphemeralConfigVault.swift :: O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600 :: O_WRONLY | O_CREAT | O_TRUNC, 0o644 :: права на конфиг с приватным ключом
 engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: return await verify(serviceID: serviceID, servers: addresses, domains: domains) :: return true :: проверка записи scutil чтением обратно (код возврата всегда ноль)
-engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: servers.filter(Self.isValidAddress) :: servers :: проверка адресов перед подстановкой в DSL scutil
+engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: let validated = servers.filter(Self.isValidAddress) :: let validated = servers :: проверка адресов на входе apply
+engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: let addresses = servers.filter(Self.isValidAddress) :: let addresses = servers :: проверка адресов в единственной точке записи scutil (в том числе из резерва)
 engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: Self.isValidServiceID(value) :: !value.isEmpty :: проверка идентификатора сервиса
 
 shared :: Sources/AwgProtocol/EngineProtocol.swift :: e.dateEncodingStrategy = .iso8601 :: e.dateEncodingStrategy = .secondsSince1970 :: эталон формата провода
 engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: , failedGeneration == target { ::  { :: отказ сдерживает повторы только своего поколения
 engine :: Sources/AwgEngineCore/Transport/Connection.swift :: guard !closed, !readResumed else { return } :: _ = closed :: однократное возобновление источника чтения
-engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC :: O_RDONLY | O_CLOEXEC :: неблокирующее чтение лога без следования по ссылке
 engine :: Sources/AwgEngineCore/Adapters/SystemDNS.swift :: guard !entry.present else { :: if false {  :: сверка чтением после снятия ключа DNS
-engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: guard (info.st_mode & S_IFMT) == S_IFREG else { :: if false { :: тип файла лога (не только канал без читателя)
-engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: guard (entry.st_mode & S_IFMT) == S_IFLNK, entry.st_uid == 0 else { :: if false { :: промежуточные компоненты пути к каталогу лога
 shared :: Sources/AwgDomain/Entities/RoutingRules.swift :: url.scheme == "https", url.host?.isEmpty == false :: true, true :: только https у набора правил
 shared :: Sources/AwgDomain/Entities/RoutingRules.swift :: for tag in referenced where !tags.contains(tag) { :: for tag in [String]() { :: ссылка на несуществующий набор правил
 shared :: Sources/AwgConfig/SingBoxConfig.swift :: ["protocol": "dns", "action": "hijack-dns"], :: [:], :: служебные правила sniff и hijack-dns
@@ -54,8 +49,7 @@ shared :: Sources/AwgConfig/LegacyRulesImport.swift :: guard !matchers.isEmpty e
 app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: try await session.setDesired(desired) :: snapshot = try await session.setDesired(desired) :: снимок только из потока, ответ его не затирает
 app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: self.claimedGeneration != value.generation { :: true { :: одна попытка присвоения на поколение
 app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: else if self.isReachable() { .unavailable } :: else if true { .unavailable } :: «движка нет» отличается от «связь потеряна»
-app/Modules :: Sources/AwgPresentation/LogViewModel.swift :: guard let phase else { return } :: guard let phase = phase ?? .down as TunnelPhase? else { return } :: потеря связи не выдаётся за остановку туннеля
-engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard adoptRunningTunnelMatches(spec) else { :: if false { :: claim не трогает чужой работающий туннель
+engine :: Sources/AwgEngineCore/Core/TunnelReconciler.swift :: guard runningTunnelIsThisSpec else { :: if false { :: claim не трогает чужой работающий туннель
 engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: guard pendingLine.count <= 1024 * 1024 else { :: if false { :: предел на незавершённую строку из backend'а
 engine :: Sources/AwgEngineCore/Adapters/BackendProcess.swift :: if line.contains("FATAL") { lastFatal = line } :: if false { lastFatal = line } :: последняя строка FATAL запоминается на лету
 engine :: Sources/AwgEngineCore/Transport/SocketServer.swift :: if !recentLog.isEmpty, let replay = encode(.log(recentLog)) { connection.send(replay) } :: if false, let replay = encode(.log(recentLog)) { connection.send(replay) } :: повтор недавнего журнала новому подписчику
