@@ -42,8 +42,10 @@ struct AwgRouteApp: App {
                     await engine.installIfNeededOnLaunch()
                     await tunnel.refresh()
                     // Если движок перезапускался, пока приложения не было, он держит
-                    // туннель, но не знает, чей он. Возвращаем состоянию определённость.
-                    await tunnel.reassertIfAdopted(profile: profiles.activeProfile)
+                    // туннель, но не знает, чей он. Возвращаем определённость командой
+                    // `claim`: при несовпадении с выбранным профилем она не трогает
+                    // работающий туннель, и решать остаётся человеку.
+                    await tunnel.claimIfAdopted(profile: profiles.activeProfile)
                 }
         }
         .windowResizability(.contentSize)
