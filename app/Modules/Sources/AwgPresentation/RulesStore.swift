@@ -70,15 +70,15 @@ public final class RulesStore: ObservableObject {
     /// Порядок правил — это их смысл: срабатывает первое совпавшее. Правило
     /// «block» ниже «direct» для того же домена не сработает никогда.
     ///
-    /// Кнопками, а не перетаскиванием: перетаскивание в списке на macOS не видно
-    /// глазами, и о том, что порядок вообще можно менять, пользователь не узнаёт.
-    public func moveRule(at index: Int, by offset: Int) {
-        guard canMoveRule(at: index, by: offset) else { return }
-        rules.rules.swapAt(index, index + offset)
-    }
-
-    public func canMoveRule(at index: Int, by offset: Int) -> Bool {
-        rules.rules.indices.contains(index) && rules.rules.indices.contains(index + offset)
+    /// Семантика та же, что у перетаскивания в списке SwiftUI: `destination` —
+    /// позиция в массиве ДО удаления перемещаемых строк.
+    public func moveRules(fromOffsets source: IndexSet, toOffset destination: Int) {
+        let moving = source.sorted().filter { rules.rules.indices.contains($0) }
+        guard !moving.isEmpty, destination >= 0, destination <= rules.rules.count else { return }
+        let items = moving.map { rules.rules[$0] }
+        for index in moving.reversed() { rules.rules.remove(at: index) }
+        let removedAbove = moving.filter { $0 < destination }.count
+        rules.rules.insert(contentsOf: items, at: destination - removedAbove)
     }
 
     public func addRuleSet() {

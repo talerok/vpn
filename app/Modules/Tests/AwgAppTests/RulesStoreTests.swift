@@ -64,27 +64,47 @@ final class RulesStoreTests: XCTestCase {
 
     // MARK: - Порядок
 
-    func testRulesMoveUpAndDown() {
+    func testDraggingARuleUpPutsItAboveTheOthers() {
         // Срабатывает первое совпавшее правило: порядок — это смысл, а не вид.
         store.addRule(.domainSuffix)
         store.addRule(.ruleSet)
         store.addRule(.port)
 
-        store.moveRule(at: 2, by: -1)
-        XCTAssertEqual(kinds(), [.domainSuffix, .port, .ruleSet])
+        store.moveRules(fromOffsets: [2], toOffset: 0)
 
-        store.moveRule(at: 0, by: 1)
         XCTAssertEqual(kinds(), [.port, .domainSuffix, .ruleSet])
     }
 
-    func testTheFirstRuleCannotMoveUpAndTheLastCannotMoveDown() {
+    func testDraggingARuleOneRowDown() {
+        // Позиция назначения считается ДО удаления строки — как у списка SwiftUI.
+        // Без поправки правило вставало бы на одну позицию ниже, чем отпустили.
+        // Перенос в самый конец этого не показывает: там оба варианта совпадают.
+        store.addRule(.domainSuffix)
+        store.addRule(.ruleSet)
+        store.addRule(.port)
+
+        store.moveRules(fromOffsets: [0], toOffset: 2)
+
+        XCTAssertEqual(kinds(), [.ruleSet, .domainSuffix, .port])
+    }
+
+    func testDraggingARuleToTheEnd() {
+        store.addRule(.domainSuffix)
+        store.addRule(.ruleSet)
+        store.addRule(.port)
+
+        store.moveRules(fromOffsets: [0], toOffset: 3)
+
+        XCTAssertEqual(kinds(), [.ruleSet, .port, .domainSuffix])
+    }
+
+    func testDroppingARuleWhereItWasChangesNothing() {
         store.addRule(.domainSuffix)
         store.addRule(.port)
 
-        XCTAssertFalse(store.canMoveRule(at: 0, by: -1))
-        XCTAssertFalse(store.canMoveRule(at: 1, by: 1))
-        store.moveRule(at: 0, by: -1)
-        XCTAssertEqual(kinds(), [.domainSuffix, .port], "за край список не уезжает")
+        store.moveRules(fromOffsets: [0], toOffset: 1)
+
+        XCTAssertEqual(kinds(), [.domainSuffix, .port])
     }
 
     private func kinds() -> [RuleKind] {

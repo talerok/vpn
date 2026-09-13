@@ -4,8 +4,8 @@ import AwgDomain
 /// Редактор правил маршрутизации.
 ///
 /// Списком, а не текстовым полем: правила — значение, и набрать в них опечатку в
-/// имени поля больше нельзя. Порядок правил значим, поэтому он виден и меняется
-/// кнопками в каждой строке.
+/// имени поля больше нельзя. Порядок правил значим, поэтому у каждой строки есть
+/// ручка, и порядок меняется перетаскиванием.
 public struct RulesEditorView: View {
 
     @EnvironmentObject var rules: RulesStore
@@ -26,12 +26,10 @@ public struct RulesEditorView: View {
                     ForEach(Array(rules.rules.rules.enumerated()), id: \.element.id) { index, _ in
                         RuleRow(rule: $rules.rules.rules[index],
                                 tags: rules.availableTags,
-                                canMoveUp: rules.canMoveRule(at: index, by: -1),
-                                canMoveDown: rules.canMoveRule(at: index, by: 1),
                                 onKind: { rules.setKind($0, ofRuleAt: index) },
-                                onMove: { rules.moveRule(at: index, by: $0) },
                                 onDelete: { rules.remove(ruleAt: index) })
                     }
+                    .onMove { rules.moveRules(fromOffsets: $0, toOffset: $1) }
                     Menu {
                         ForEach(RuleKind.allCases) { kind in
                             Button(kind.title) { rules.addRule(kind) }
@@ -149,26 +147,17 @@ private struct RuleRow: View {
 
     @Binding var rule: RoutingRules.Rule
     let tags: [String]
-    let canMoveUp: Bool
-    let canMoveDown: Bool
     let onKind: (RuleKind) -> Void
-    let onMove: (Int) -> Void
     let onDelete: () -> Void
 
     var body: some View {
         HStack(alignment: .center) {
-            // Порядок виден и меняется прямо в строке: срабатывает первое
-            // совпавшее правило, и пользователь обязан это видеть.
-            VStack(spacing: 0) {
-                Button { onMove(-1) } label: { Image(systemName: "chevron.up") }
-                    .disabled(!canMoveUp)
-                    .help("Move up — rules are checked top to bottom")
-                Button { onMove(1) } label: { Image(systemName: "chevron.down") }
-                    .disabled(!canMoveDown)
-                    .help("Move down")
-            }
-            .buttonStyle(.borderless)
-            .font(.caption)
+            // Ручка — чтобы было видно, что порядок меняется перетаскиванием:
+            // срабатывает первое совпавшее правило. Тащить за ручку или пустое
+            // место строки — поля и меню нажатие перехватывают сами.
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.secondary)
+                .help("Drag to reorder — rules are checked top to bottom")
 
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(rule.matchers.enumerated()), id: \.offset) { index, _ in
