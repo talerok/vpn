@@ -55,6 +55,10 @@ actor BackendProcess: BackendRunning {
             return
         }
         currentPID = pid
+        // Хвост читаем с текущего конца: всё, что было до перезапуска демона, уже
+        // в файле, а подписчикам нужны новые строки.
+        var info = stat()
+        startTailing(from: stat(logPath, &info) == 0 ? UInt64(info.st_size) : 0)
         log.info("adopted existing backend pid=\(pid)")
     }
 
@@ -133,30 +137,33 @@ actor BackendProcess: BackendRunning {
         }
 
         rotateLogIfNeeded()
-        // Вывод backend'а идёт НАМ, а не в файл напрямую. Демон — единственный, кто
-        // видит эти строки: он их и записывает, и рассылает подписчикам, и помнит
-        // последнюю FATAL. Приложению больше нечего тайлить, а root — нечего
-        // открывать по чужому пути.
-        var pipeFDs: [Int32] = [-1, -1]
-        guard pipe(&pipeFDs) == 0 else {
-            throw .backendSpawnFailed(code: errno, detail: String(cString: strerror(errno)))
-        }
-        let readEnd = pipeFDs[0], writeEnd = pipeFDs[1]
-        defer { close(writeEnd) }
+        // Backend пишет прямо в файл, а демон этот файл читает. Не трубой — и это
+        // снято опытом, а не рассуждением. Читающий конец трубы живёт в демоне;
+        // демон перезапускается (обновление, kickstart, падение), и следующая
+        // строка лога уходит в оборванную трубу. Go-процесс при записи в fd 1/2 в
+        // такую трубу убивается SIGPIPE (снято 2026-09-13: код выхода 141), то есть
+        // туннель умирал ровно в том случае, ради которого подхват существует.
+        // Стенд это воспроизводит. Открытый файл перезапуска демона не замечает.
+        //
+        // Каталог принадлежит root целиком, поэтому ни открытие, ни чтение здесь не
+        // нуждаются в обороне от подставленных путей: подставить их некому.
+        let logFD = open(logPath, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        defer { if logFD >= 0 { close(logFD) } }
+        var info = stat()
+        let startOffset = (logFD >= 0 && fstat(logFD, &info) == 0) ? UInt64(info.st_size) : 0
 
         let pid: Int32
         do {
-            pid = try spawnDetached(arguments: [binary, "run", "-c", configPath], logFD: writeEnd)
+            pid = try spawnDetached(arguments: [binary, "run", "-c", configPath],
+                                    logFD: logFD >= 0 ? logFD : nil)
         } catch let failure as SpawnFailure {
-            close(readEnd)
             throw .backendSpawnFailed(code: failure.code,
                                       detail: String(cString: strerror(failure.code)))
         } catch {
-            close(readEnd)
             throw .engineInternal(detail: "\(error)")
         }
 
-        startDraining(readEnd)
+        startTailing(from: startOffset)
         currentPID = pid
         lastExitStatus = nil
         // Незаписанный pid-файл — не мелочь, о которой можно промолчать. После
@@ -278,36 +285,46 @@ actor BackendProcess: BackendRunning {
         log.info("rotated the backend log at \(size) bytes")
     }
 
-    /// Слив вывода backend'а: читаем трубу, режем на строки, пишем в файл,
-    /// раздаём подписчикам, запоминаем последнюю FATAL.
+    /// Чтение журнала backend'а: новые строки раздаются подписчикам, последняя
+    /// FATAL запоминается.
     ///
-    /// Файл лежит в каталоге, принадлежащем root целиком (0700), поэтому открытие
-    /// здесь обычное. Вся прежняя оборона — проверка каждого компонента пути,
-    /// `O_NOFOLLOW`, счёт жёстких ссылок, сверка владельца, неблокирующее открытие
-    /// против именованного канала — существовала ровно потому, что путь задавал
-    /// пользователь. Он больше его не задаёт.
-    private func startDraining(_ readEnd: Int32) {
+    /// Опрос раз в 200 мс, пока процесс отслеживается, и ещё один проход после —
+    /// чтобы прощальные строки остановленного backend'а тоже доехали. Дольше
+    /// простаивающий демон не просыпается.
+    private func startTailing(from offset: UInt64) {
         drain?.cancel()
         pendingLine.removeAll()
         let path = logPath
         let sink = onLog
         drain = Task.detached(priority: .utility) { [weak self] in
-            let file = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
-            defer {
-                if file >= 0 { close(file) }
-                close(readEnd)
-            }
+            var position = offset
+            var fd: Int32 = -1
+            defer { if fd >= 0 { close(fd) } }
             var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+            var finalPass = false
             while !Task.isCancelled {
-                let n = buffer.withUnsafeMutableBytes { read(readEnd, $0.baseAddress, $0.count) }
-                if n < 0 && errno == EINTR { continue }
-                guard n > 0 else { break }
-                if file >= 0 { _ = buffer.withUnsafeBytes { write(file, $0.baseAddress, n) } }
-                let lines = await self?.split(Data(buffer[0..<n])) ?? []
-                if !lines.isEmpty { sink(lines) }
+                if fd < 0 { fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
+                if fd >= 0 {
+                    let n = buffer.withUnsafeMutableBytes {
+                        pread(fd, $0.baseAddress, $0.count, off_t(position))
+                    }
+                    if n > 0 {
+                        position += UInt64(n)
+                        let lines = await self?.split(Data(buffer[0..<n])) ?? []
+                        if !lines.isEmpty { sink(lines) }
+                        continue
+                    }
+                }
+                if await self?.isTracking() != true {
+                    if finalPass { break }
+                    finalPass = true
+                }
+                try? await Task.sleep(for: .milliseconds(200))
             }
         }
     }
+
+    private func isTracking() -> Bool { currentPID != nil }
 
     /// Нарезка на строки с сохранением незавершённого хвоста между чтениями.
     func split(_ chunk: Data) -> [String] {

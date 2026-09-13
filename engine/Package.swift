@@ -33,6 +33,24 @@ let package = Package(
             path: "Sources/awgroute-engine",
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
+        // Стенд: настоящий демон обычным пользователем на временном сокете, с
+        // подставным backend'ом. Никогда не устанавливается и от root не работает.
+        .executableTarget(
+            name: "awgroute-stand",
+            dependencies: [
+                "AwgEngineCore",
+                .product(name: "AwgDomain", package: "shared"),
+                .product(name: "AwgConfig", package: "shared"),
+                .product(name: "AwgProtocol", package: "shared"),
+            ],
+            path: "Sources/awgroute-stand",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .executableTarget(
+            name: "stand-fake-backend",
+            path: "Sources/stand-fake-backend",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
         .testTarget(
             name: "AwgEngineCoreTests",
             dependencies: ["AwgEngineCore"],
