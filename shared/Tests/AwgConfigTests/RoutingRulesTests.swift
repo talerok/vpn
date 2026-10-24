@@ -100,10 +100,64 @@ final class RoutingRulesTests: XCTestCase {
                 .init(matchers: [.privateAddress], decision: .direct),
                 .init(matchers: [.domainSuffix([".ru", ".su", ".рф"])], decision: .direct),
                 .init(matchers: [.ruleSet(["geoip-ru"])], decision: .direct),
+                .init(matchers: [.ipCIDR(["150.171.109.0/24", "2001:db8::/32", "1.2.3.4"])],
+                      decision: .direct),
             ],
             ruleSets: [.init(tag: "geoip-ru",
                              url: "https://github.com/SagerNet/sing-geoip/raw/rule-set/geoip-ru.srs")]
         ).validate())
+    }
+
+    // MARK: - Адреса
+
+    /// Что настоящий backend принял и отверг в `ip_cidr`. Как и когда снято —
+    /// в полях самой фикстуры.
+    private struct BackendVerdicts: Decodable {
+        let captured: String
+        let backend: String
+        let accepted: [String]
+        let rejected: [String]
+    }
+
+    private func backendVerdicts() throws -> BackendVerdicts {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "ip_cidr_backend_verdicts",
+                                                  withExtension: "json", subdirectory: "Fixtures"))
+        return try JSONDecoder().decode(BackendVerdicts.self, from: Data(contentsOf: url))
+    }
+
+    private func rejection(ofAddress value: String) -> SpecRejection? {
+        do {
+            try RoutingRules(rules: [.init(matchers: [.ipCIDR([value])], decision: .direct)]).validate()
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    func testEveryAddressTheBackendRejectsIsRejectedHere() throws {
+        // Непринятый `ip_cidr` — FATAL backend'а при старте туннеля, то есть
+        // «редактор принял, движок отверг» и отказ всех правил разом.
+        let verdicts = try backendVerdicts()
+        for value in verdicts.rejected {
+            XCTAssertEqual(rejection(ofAddress: value), .invalidValue(index: 0, value: value),
+                           "\(verdicts.backend) отвергает «\(value)»")
+        }
+    }
+
+    func testEveryAddressTheBackendAcceptsIsAcceptedHere() throws {
+        // Зона (`fe80::1%en0`) не поддерживается намеренно — см. `IPCIDR`.
+        let verdicts = try backendVerdicts()
+        for value in verdicts.accepted where !value.contains("%") {
+            XCTAssertNil(rejection(ofAddress: value), "\(verdicts.backend) принимает «\(value)»")
+        }
+    }
+
+    func testAnAddressWithAZoneIsRejectedOnPurpose() throws {
+        let zoned = try backendVerdicts().accepted.filter { $0.contains("%") }
+        XCTAssertFalse(zoned.isEmpty, "в фикстуре нет адреса с зоной — проверять нечего")
+        for value in zoned {
+            XCTAssertEqual(rejection(ofAddress: value), .invalidValue(index: 0, value: value))
+        }
     }
 
     // MARK: - Хранение
@@ -123,5 +177,17 @@ final class RoutingRulesTests: XCTestCase {
         XCTAssertEqual(back.rules.first?.matchers, rules.rules.first?.matchers)
         XCTAssertEqual(back.ruleSets.first?.tag, "geoip-ru")
         XCTAssertEqual(back.ruleSets.first?.updateIntervalDays, 7, "период по умолчанию")
+    }
+
+    func testAddressesAreWrittenLikeEveryOtherCondition() throws {
+        let text = #"""
+        {"rules":[{"matchers":[{"kind":"ipCIDR","values":["150.171.109.0/24"]}],"decision":"direct"}],
+         "ruleSets":[],"fallback":"vpn"}
+        """#
+        let rules = try JSONDecoder().decode(RoutingRules.self, from: Data(text.utf8))
+        XCTAssertEqual(rules.rules.first?.matchers, [.ipCIDR(["150.171.109.0/24"])])
+
+        let back = String(decoding: try JSONEncoder().encode(rules), as: UTF8.self)
+        XCTAssertTrue(back.contains(#""kind":"ipCIDR""#), back)
     }
 }

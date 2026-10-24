@@ -53,6 +53,26 @@ final class RulesStoreTests: XCTestCase {
         XCTAssertEqual(store.rules.rules[0].matchers, [.ruleSet([])])
     }
 
+    func testAnUnreadableFileIsShownUntilTheRulesAreSaved() throws {
+        repository.unreadable = "rules.0.decision: Cannot initialize Decision"
+        store = RulesStore(repository: repository, validator: FakeRulesValidator(), catalog: NoPresets())
+        XCTAssertEqual(store.unreadable, "rules.0.decision: Cannot initialize Decision")
+
+        try store.save()
+
+        XCTAssertNil(store.unreadable)
+    }
+
+    func testDomainsDoNotTurnIntoAddresses() {
+        // Домен в `ip_cidr` — FATAL backend'а при старте: пустое поле лучше.
+        store.addRule(.domainSuffix)
+        store.rules.rules[0].matchers[0] = .domainSuffix([".ru"])
+
+        store.setKind(.ipCIDR, ofRuleAt: 0)
+
+        XCTAssertEqual(store.rules.rules[0].matchers, [.ipCIDR([])])
+    }
+
     func testTheDecisionSurvivesAChangeOfKind() {
         store.addRule(.domainSuffix)
         store.rules.rules[0].decision = .reject

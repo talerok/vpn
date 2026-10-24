@@ -17,9 +17,9 @@ public final class RulesStore: ObservableObject {
         didSet { validation = validator.validate(rules) }
     }
     @Published public private(set) var validation: RulesValidation
-    /// Что потерялось при переводе файла со старого формата. Показывается один раз
-    /// и снимается пользователем: молча выбросить чужие правила нельзя.
-    @Published public var migrationNotes: [String] = []
+    /// Почему файл правил не прочитался. Пока это так, в редакторе пустые правила,
+    /// а сам файл не тронут — до первого сохранения.
+    @Published public private(set) var unreadable: String?
 
     private let repository: RulesRepository
     private let validator: RulesValidating
@@ -32,7 +32,7 @@ public final class RulesStore: ObservableObject {
         let loaded = repository.load()
         self.rules = loaded.rules
         self.validation = validator.validate(loaded.rules)
-        self.migrationNotes = loaded.migrationNotes
+        self.unreadable = loaded.unreadable
     }
 
     public var isDirty: Bool { rules != repository.load().rules }
@@ -41,9 +41,14 @@ public final class RulesStore: ObservableObject {
         if case .rejected(let reason) = validation { throw .rejected(reason) }
         do { try repository.save(rules) }
         catch { throw .cannotWrite(detail: "\(error)") }
+        unreadable = nil
     }
 
-    public func revert() { rules = repository.load().rules }
+    public func revert() {
+        let loaded = repository.load()
+        rules = loaded.rules
+        unreadable = loaded.unreadable
+    }
 
     // MARK: - Правка
 

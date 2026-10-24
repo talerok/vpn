@@ -73,6 +73,13 @@ public struct RoutingRules: Equatable, Sendable, Codable {
                     guard !value.isEmpty, value.unicodeScalars.allSatisfy({ !$0.properties.isDefaultIgnorableCodePoint && $0.value >= 0x20 })
                     else { throw .invalidValue(index: index, value: value) }
                 }
+                // Непринятый `ip_cidr` — FATAL backend'а при старте туннеля, то есть
+                // отказ всех правил разом. Здесь он виден в редакторе.
+                if case .ipCIDR(let cidrs) = matcher {
+                    for cidr in cidrs where !IPCIDR.isValid(cidr) {
+                        throw .invalidValue(index: index, value: cidr)
+                    }
+                }
                 if case .ruleSet(let referenced) = matcher {
                     for tag in referenced where !tags.contains(tag) {
                         throw .unknownRuleSet(tag: tag)
@@ -126,6 +133,8 @@ public struct RoutingRules: Equatable, Sendable, Codable {
     public enum Matcher: Equatable, Sendable, Hashable {
         /// Адреса частных сетей: `10/8`, `192.168/16`, `fc00::/7` и прочие.
         case privateAddress
+        /// Адреса и подсети: `150.171.109.0/24`, `2001:db8::/32`, `1.2.3.4`.
+        case ipCIDR([String])
         case domainSuffix([String])
         case domainKeyword([String])
         case domainExact([String])
@@ -135,7 +144,8 @@ public struct RoutingRules: Equatable, Sendable, Codable {
         public var values: [String] {
             switch self {
             case .privateAddress: []
-            case .domainSuffix(let v), .domainKeyword(let v), .domainExact(let v), .ruleSet(let v): v
+            case .ipCIDR(let v), .domainSuffix(let v), .domainKeyword(let v), .domainExact(let v),
+                 .ruleSet(let v): v
             case .port(let v): v.map(String.init)
             }
         }
@@ -191,7 +201,7 @@ extension RoutingRules.Matcher: Codable {
     private enum CodingKeys: String, CodingKey { case kind, values }
 
     private enum Kind: String, Codable {
-        case privateAddress, domainSuffix, domainKeyword, domainExact, ruleSet, port
+        case privateAddress, ipCIDR, domainSuffix, domainKeyword, domainExact, ruleSet, port
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -199,6 +209,9 @@ extension RoutingRules.Matcher: Codable {
         switch self {
         case .privateAddress:
             try container.encode(Kind.privateAddress, forKey: .kind)
+        case .ipCIDR(let v):
+            try container.encode(Kind.ipCIDR, forKey: .kind)
+            try container.encode(v, forKey: .values)
         case .domainSuffix(let v):
             try container.encode(Kind.domainSuffix, forKey: .kind)
             try container.encode(v, forKey: .values)
@@ -221,6 +234,7 @@ extension RoutingRules.Matcher: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         switch try container.decode(Kind.self, forKey: .kind) {
         case .privateAddress: self = .privateAddress
+        case .ipCIDR:         self = .ipCIDR(try container.decode([String].self, forKey: .values))
         case .domainSuffix:   self = .domainSuffix(try container.decode([String].self, forKey: .values))
         case .domainKeyword:  self = .domainKeyword(try container.decode([String].self, forKey: .values))
         case .domainExact:    self = .domainExact(try container.decode([String].self, forKey: .values))

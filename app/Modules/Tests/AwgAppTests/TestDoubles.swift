@@ -85,8 +85,8 @@ final class FakeSecrets: SecretStore, @unchecked Sendable {
 
 final class FakeRulesRepository: RulesRepository, @unchecked Sendable {
     var rules: RoutingRules = .empty
-    var migrationNotes: [String] = []
-    func load() -> RulesLoad { RulesLoad(rules: rules, migrationNotes: migrationNotes) }
+    var unreadable: String?
+    func load() -> RulesLoad { RulesLoad(rules: rules, unreadable: unreadable) }
     func save(_ rules: RoutingRules) throws { self.rules = rules }
 }
 

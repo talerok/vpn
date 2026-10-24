@@ -194,18 +194,18 @@ public protocol PresetCatalog: Sendable {
     func presets() -> [RulesPreset]
 }
 
-/// Прочитанные правила вместе с тем, что потерялось при переводе старого файла.
+/// Прочитанные правила вместе с тем, почему файл не прочитался.
 ///
-/// Отдельный тип, потому что перевод бывает неполным, и «молча выбросил чужие
-/// правила» — худшее из возможных поведений: пользователь узнаёт об этом трафиком,
-/// ушедшим не туда.
+/// Отдельный тип, потому что файл правят и руками: опечатка в нём даёт пустые
+/// правила, и «молча показал пустой список» — худшее из возможных поведений.
 public struct RulesLoad: Equatable, Sendable {
     public var rules: RoutingRules
-    public var migrationNotes: [String]
+    /// Файл есть, но не разбирается — чем именно. nil — прочитан или его нет.
+    public var unreadable: String?
 
-    public init(rules: RoutingRules, migrationNotes: [String] = []) {
+    public init(rules: RoutingRules, unreadable: String? = nil) {
         self.rules = rules
-        self.migrationNotes = migrationNotes
+        self.unreadable = unreadable
     }
 }
 

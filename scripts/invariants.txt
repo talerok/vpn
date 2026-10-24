@@ -45,7 +45,15 @@ shared :: Sources/AwgDomain/Entities/RoutingRules.swift :: url.scheme == "https"
 shared :: Sources/AwgDomain/Entities/RoutingRules.swift :: for tag in referenced where !tags.contains(tag) { :: for tag in [String]() { :: ссылка на несуществующий набор правил
 shared :: Sources/AwgConfig/SingBoxConfig.swift :: ["protocol": "dns", "action": "hijack-dns"], :: [:], :: служебные правила sniff и hijack-dns
 shared :: Sources/AwgConfig/SingBoxConfig.swift :: "http_client": ["domain_resolver": ["server": "local"]], :: "http_client": [:], :: системный резолвер для скачивания наборов правил
-shared :: Sources/AwgConfig/LegacyRulesImport.swift :: guard !matchers.isEmpty else { :: if false { :: правило, потерявшее все условия при переводе, не превращается в «всё сюда»
+shared :: Sources/AwgConfig/SingBoxConfig.swift :: dict["ip_cidr"] = v :: _ = v :: условие по адресам доходит до backend'а
+shared :: Sources/AwgDomain/Entities/RoutingRules.swift :: for cidr in cidrs where !IPCIDR.isValid(cidr) { :: for cidr in cidrs where false { :: адрес, который backend отвергнет, отвергается в редакторе
+shared :: Sources/AwgDomain/Entities/IPCIDR.swift :: && (bytes.count == 1 || bytes.first != 0x30) :: && true :: ведущие нули в адресе и в длине маски отвергаются
+shared :: Sources/AwgDomain/Entities/IPCIDR.swift :: return value <= 255 :: return true :: октет IPv4 не больше 255
+shared :: Sources/AwgDomain/Entities/IPCIDR.swift :: return bits <= max :: return true :: длина маски не больше 32 и 128
+shared :: Sources/AwgDomain/Entities/IPCIDR.swift :: return count + groups == 8 :: return count + groups <= 8 :: IPv6 без «::» — ровно восемь групп
+shared :: Sources/AwgDomain/Entities/IPCIDR.swift :: return head + tail + groups <= 7 :: return head + tail + groups <= 8 :: «::» заменяет хотя бы одну группу
+shared :: Sources/AwgDomain/Entities/IPCIDR.swift :: (1...4).contains(group.utf8.count) :: (1...5).contains(group.utf8.count) :: группа IPv6 — не больше четырёх цифр
+shared :: Sources/AwgDomain/Entities/IPCIDR.swift :: isIPv4(hex[hex.index(after: colon)...]) :: true :: хвост IPv4 внутри IPv6 разбирается строго
 app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: try await session.setDesired(desired) :: snapshot = try await session.setDesired(desired) :: снимок только из потока, ответ его не затирает
 app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: self.claimedGeneration != value.generation { :: true { :: одна попытка присвоения на поколение
 app/Modules :: Sources/AwgPresentation/TunnelStore.swift :: else if self.isReachable() { .unavailable } :: else if true { .unavailable } :: «движка нет» отличается от «связь потеряна»
@@ -66,6 +74,8 @@ app/Modules :: Sources/AwgPresentation/RuleKind.swift :: case .domainSuffix, .do
 app/Modules :: Sources/AwgPresentation/RulesStore.swift :: rules.rules.insert(contentsOf: items, at: destination - removedAbove) :: rules.rules.insert(contentsOf: items, at: min(destination, rules.rules.count)) :: перетаскивание ставит правило туда, где отпустили
 app/Modules :: Sources/AwgPresentation/RulesStore.swift :: guard let index = rules.rules.firstIndex(where: { $0.id == id }) else { return } :: let index = rules.rules.firstIndex(where: { $0.id == id }) ?? 0 :: посторонний текст, брошенный на список, правил не двигает
 app/Modules :: Sources/AwgPresentation/RulesEditorView.swift :: .onInsert(of: [.text]) { offset, providers in :: .onMove { rules.moveRules(fromOffsets: $0, toOffset: $1) }.onInsert(of: [.text]) { offset, providers in :: клик по полю правила ставит каретку, строка не перетаскивается целиком
+app/Modules :: Sources/AwgPresentation/RuleKind.swift :: return .ipCIDR([]) :: return .ipCIDR(domains) :: домены не превращаются в адреса при смене вида
+app/Modules :: Sources/AwgInfrastructure/Storage/FileRepositories.swift :: return RulesLoad(rules: .empty, unreadable: Self.describe(error)) :: try? save(.empty); return RulesLoad(rules: .empty, unreadable: Self.describe(error)) :: нечитаемый файл правил не перезаписывается при чтении
 
 # ── Известно НЕ покрытое ──
 #

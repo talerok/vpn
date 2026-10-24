@@ -223,6 +223,7 @@ public enum SingBoxConfig {
             for matcher in rule.matchers {
                 switch matcher {
                 case .privateAddress:          dict["ip_is_private"] = true
+                case .ipCIDR(let v):           dict["ip_cidr"] = v
                 case .domainSuffix(let v):     dict["domain_suffix"] = v
                 case .domainKeyword(let v):    dict["domain_keyword"] = v
                 case .domainExact(let v):      dict["domain"] = v

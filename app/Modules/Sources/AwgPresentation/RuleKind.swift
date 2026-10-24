@@ -7,6 +7,7 @@ import AwgDomain
 /// выбирает только вид. Живёт в презентации: на диск и на провод не едет.
 public enum RuleKind: String, CaseIterable, Identifiable, Sendable {
     case privateAddress
+    case ipCIDR
     case domainSuffix
     case domainKeyword
     case domainExact
@@ -18,6 +19,7 @@ public enum RuleKind: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .privateAddress: "private addresses"
+        case .ipCIDR:         "IP or subnet"
         case .domainSuffix:   "domain ends with"
         case .domainKeyword:  "domain contains"
         case .domainExact:    "domain is"
@@ -29,6 +31,7 @@ public enum RuleKind: String, CaseIterable, Identifiable, Sendable {
     public init(_ matcher: RoutingRules.Matcher) {
         switch matcher {
         case .privateAddress: self = .privateAddress
+        case .ipCIDR:         self = .ipCIDR
         case .domainSuffix:   self = .domainSuffix
         case .domainKeyword:  self = .domainKeyword
         case .domainExact:    self = .domainExact
@@ -44,8 +47,8 @@ public enum RuleKind: String, CaseIterable, Identifiable, Sendable {
     ///
     /// Домены между тремя доменными видами переносятся как есть: чаще всего вид
     /// меняют, заметив, что «ends with» не то, а сами домены верны. Номера портов
-    /// берутся из значений, которые и так числа. Теги наборов из доменов не
-    /// получаются — там начинаем с пустого выбора, а не с мусора.
+    /// берутся из значений, которые и так числа. Теги наборов и адреса из доменов
+    /// не получаются — там начинаем с пустого выбора, а не с мусора.
     public func convert(_ matcher: RoutingRules.Matcher) -> RoutingRules.Matcher {
         let values = matcher.values
         let domains: [String] = switch matcher {
@@ -54,6 +57,9 @@ public enum RuleKind: String, CaseIterable, Identifiable, Sendable {
         }
         switch self {
         case .privateAddress: return .privateAddress
+        case .ipCIDR:
+            if case .ipCIDR(let cidrs) = matcher { return .ipCIDR(cidrs) }
+            return .ipCIDR([])
         case .domainSuffix:   return .domainSuffix(domains)
         case .domainKeyword:  return .domainKeyword(domains)
         case .domainExact:    return .domainExact(domains)

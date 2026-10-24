@@ -120,6 +120,7 @@ final class SingBoxConfigTests: XCTestCase {
                 .init(matchers: [.domainExact(["example.com"])], decision: .vpn),
                 .init(matchers: [.port([53, 443])], decision: .vpn),
                 .init(matchers: [.ruleSet(["geoip-ru"])], decision: .direct),
+                .init(matchers: [.ipCIDR(["150.171.109.0/24", "2001:db8::/32"])], decision: .direct),
             ],
             ruleSets: [.init(tag: "geoip-ru", url: "https://example.com/geoip-ru.srs")]
         )))["route"] as? [String: Any])
@@ -132,7 +133,9 @@ final class SingBoxConfigTests: XCTestCase {
             ["domain", "outbound"],
             ["outbound", "port"],
             ["outbound", "rule_set"],
+            ["ip_cidr", "outbound"],
         ])
+        XCTAssertEqual(rules.last?["ip_cidr"] as? [String], ["150.171.109.0/24", "2001:db8::/32"])
         XCTAssertEqual(rules.first?["outbound"] as? String, "direct")
         XCTAssertEqual(rules.dropFirst(2).first?["action"] as? String, "reject")
         XCTAssertEqual(rules.dropFirst(3).first?["outbound"] as? String, "vpn")

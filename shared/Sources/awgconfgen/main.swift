@@ -60,16 +60,10 @@ if let rulesPath {
     guard let text = try? String(contentsOfFile: rulesPath, encoding: .utf8) else {
         fail("cannot read \(rulesPath)")
     }
-    // Утилита принимает и старый формат: ей скармливают файлы из репозитория и
-    // из домашнего каталога, а они пока в нём.
-    if let typed = try? JSONDecoder().decode(RoutingRules.self, from: Data(text.utf8)) {
-        rules = typed
-    } else {
-        let imported = LegacyRulesImport.convert(text)
-        for warning in imported.warnings {
-            FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
-        }
-        rules = imported.rules
+    do {
+        rules = try JSONDecoder().decode(RoutingRules.self, from: Data(text.utf8))
+    } catch {
+        fail("parse \(rulesPath): \(error)")
     }
 }
 

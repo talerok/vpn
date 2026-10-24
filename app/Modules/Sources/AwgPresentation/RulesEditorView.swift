@@ -20,7 +20,7 @@ public struct RulesEditorView: View {
         VStack(alignment: .leading, spacing: 8) {
             toolbar
 
-            if !rules.migrationNotes.isEmpty { migrationBanner }
+            if let reason = rules.unreadable { unreadableBanner(reason) }
 
             List {
                 Section("Rules") {
@@ -103,15 +103,13 @@ public struct RulesEditorView: View {
         }
     }
 
-    private var migrationBanner: some View {
+    private func unreadableBanner(_ reason: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label("Rules were converted to the new format", systemImage: "arrow.triangle.2.circlepath")
+            Label("rules.json could not be read", systemImage: "exclamationmark.triangle")
                 .font(.caption.bold())
-            ForEach(rules.migrationNotes, id: \.self) { note in
-                Text("• \(note)").font(.caption)
-            }
-            Text("The previous file was kept next to it with a .legacy extension.").font(.caption2)
-            Button("Got it") { rules.migrationNotes = [] }.buttonStyle(.borderless)
+            Text(reason).font(.caption)
+            Text("The file is left as it is. Apply replaces it with the rules shown here; "
+                 + "Revert reads it again after you fix it.").font(.caption2)
         }
         .padding(8)
         .background(Color.yellow.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
@@ -245,6 +243,7 @@ private struct MatcherRow: View {
     private var placeholder: String {
         switch matcher {
         case .port: "443, 8443"
+        case .ipCIDR: "150.171.109.0/24, 2001:db8::/32"
         case .domainKeyword: "google, youtube"
         default: "example.com, .ru"
         }
@@ -253,6 +252,7 @@ private struct MatcherRow: View {
     private static func rebuild(_ matcher: RoutingRules.Matcher, from text: String) -> RoutingRules.Matcher {
         let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         switch matcher {
+        case .ipCIDR:        return .ipCIDR(parts)
         case .domainSuffix:  return .domainSuffix(parts)
         case .domainKeyword: return .domainKeyword(parts)
         case .domainExact:   return .domainExact(parts)

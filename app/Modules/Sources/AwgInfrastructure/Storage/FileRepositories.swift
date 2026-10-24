@@ -81,22 +81,31 @@ public struct FileRulesRepository: RulesRepository {
         self.file = file
     }
 
-    /// Читает правила, переводя файл старого формата на месте.
-    ///
-    /// Перевод одноразовый: результат тут же записывается обратно, поэтому дальше
-    /// работает только новый путь. Потери перевода видит `migrate`, а не тишина —
-    /// стор показывает их пользователю.
+    /// Нечитаемый файл при чтении не трогается: опечатка в ручной правке не должна
+    /// стоить всех правил. Он остаётся как есть до первого сохранения, а причина
+    /// уходит в `unreadable` — редактор её показывает.
     public func load() -> RulesLoad {
         guard let data = try? Data(contentsOf: file) else { return RulesLoad(rules: .empty) }
-        if let typed = try? JSONDecoder().decode(RoutingRules.self, from: data) {
-            return RulesLoad(rules: typed)
+        do {
+            return RulesLoad(rules: try JSONDecoder().decode(RoutingRules.self, from: data))
+        } catch {
+            return RulesLoad(rules: .empty, unreadable: Self.describe(error))
         }
-        let result = LegacyRulesImport.convert(String(decoding: data, as: UTF8.self))
-        // Старый файл сохраняем рядом: перевод неполон ровно настолько, насколько
-        // сообщает `warnings`, и пользователю может понадобиться посмотреть исходник.
-        try? data.write(to: file.appendingPathExtension("legacy"), options: .atomic)
-        try? save(result.rules)
-        return RulesLoad(rules: result.rules, migrationNotes: result.warnings)
+    }
+
+    /// Место и суть ошибки. Текст `DecodingError` по умолчанию — дамп структуры
+    /// контекста, по которому опечатку в файле не найти.
+    static func describe(_ error: Error) -> String {
+        let context: DecodingError.Context
+        switch error as? DecodingError {
+        case .dataCorrupted(let c)?, .keyNotFound(_, let c)?, .typeMismatch(_, let c)?, .valueNotFound(_, let c)?:
+            context = c
+        default:
+            return "\(error)"
+        }
+        let path = context.codingPath.map { $0.intValue.map(String.init) ?? $0.stringValue }
+            .joined(separator: ".")
+        return path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
     }
 
     public func save(_ rules: RoutingRules) throws {
