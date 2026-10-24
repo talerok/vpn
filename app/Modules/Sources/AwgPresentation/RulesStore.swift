@@ -81,6 +81,15 @@ public final class RulesStore: ObservableObject {
         rules.rules.insert(contentsOf: items, at: destination - removedAbove)
     }
 
+    /// Перетаскивание за ручку: правило приезжает идентификатором, а не номером
+    /// строки. Данные перетаскивания читаются асинхронно, и номер к этому
+    /// моменту мог уже указывать на другое правило. Идентификатор, которого в
+    /// списке нет (на список бросили посторонний текст), ничего не двигает.
+    public func moveRule(id: UUID, toOffset destination: Int) {
+        guard let index = rules.rules.firstIndex(where: { $0.id == id }) else { return }
+        moveRules(fromOffsets: [index], toOffset: destination)
+    }
+
     public func addRuleSet() {
         rules.ruleSets.append(.init(tag: "", url: ""))
     }

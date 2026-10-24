@@ -107,6 +107,25 @@ final class RulesStoreTests: XCTestCase {
         XCTAssertEqual(kinds(), [.domainSuffix, .port])
     }
 
+    func testARuleDraggedByItsHandleIsFoundByIdentifier() {
+        store.addRule(.domainSuffix)
+        store.addRule(.ruleSet)
+        store.addRule(.port)
+
+        store.moveRule(id: store.rules.rules[2].id, toOffset: 0)
+
+        XCTAssertEqual(kinds(), [.port, .domainSuffix, .ruleSet])
+    }
+
+    func testForeignTextDroppedOnTheListMovesNothing() {
+        store.addRule(.domainSuffix)
+        store.addRule(.port)
+
+        store.moveRule(id: UUID(), toOffset: 2)
+
+        XCTAssertEqual(kinds(), [.domainSuffix, .port])
+    }
+
     private func kinds() -> [RuleKind] {
         store.rules.rules.compactMap { $0.matchers.first.map(RuleKind.init) }
     }

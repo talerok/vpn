@@ -1,11 +1,12 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import AwgDomain
 
 /// Редактор правил маршрутизации.
 ///
 /// Списком, а не текстовым полем: правила — значение, и набрать в них опечатку в
 /// имени поля больше нельзя. Порядок правил значим, поэтому у каждой строки есть
-/// ручка, и порядок меняется перетаскиванием.
+/// ручка, и порядок меняется перетаскиванием за неё.
 public struct RulesEditorView: View {
 
     @EnvironmentObject var rules: RulesStore
@@ -29,7 +30,18 @@ public struct RulesEditorView: View {
                                 onKind: { rules.setKind($0, ofRuleAt: index) },
                                 onDelete: { rules.remove(ruleAt: index) })
                     }
-                    .onMove { rules.moveRules(fromOffsets: $0, toOffset: $1) }
+                    // Не `.onMove`: он делает перетаскиваемой всю строку, и список
+                    // забирает себе нажатие внутри неё: клик по полю правила
+                    // отдавал фокус списку, и набранное в поле не попадало
+                    // (macOS 26.4, тест RulesEditorClickTests).
+                    // Источник перетаскивания — только ручка, список — приёмник.
+                    .onInsert(of: [.text]) { offset, providers in
+                        let store = rules
+                        _ = providers.first?.loadObject(ofClass: NSString.self) { object, _ in
+                            guard let id = (object as? String).flatMap(UUID.init(uuidString:)) else { return }
+                            Task { @MainActor in store.moveRule(id: id, toOffset: offset) }
+                        }
+                    }
                     Menu {
                         ForEach(RuleKind.allCases) { kind in
                             Button(kind.title) { rules.addRule(kind) }
@@ -153,11 +165,12 @@ private struct RuleRow: View {
     var body: some View {
         HStack(alignment: .center) {
             // Ручка — чтобы было видно, что порядок меняется перетаскиванием:
-            // срабатывает первое совпавшее правило. Тащить за ручку или пустое
-            // место строки — поля и меню нажатие перехватывают сами.
+            // срабатывает первое совпавшее правило. Тащится только она; в
+            // данных — идентификатор правила, приём в `.onInsert` списка.
             Image(systemName: "line.3.horizontal")
                 .foregroundStyle(.secondary)
                 .help("Drag to reorder — rules are checked top to bottom")
+                .onDrag { NSItemProvider(object: rule.id.uuidString as NSString) }
 
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(rule.matchers.enumerated()), id: \.offset) { index, _ in

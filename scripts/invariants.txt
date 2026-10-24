@@ -64,6 +64,8 @@ engine :: Sources/AwgEngineCore/Transport/Connection.swift :: await previous?.va
 app/Modules :: Sources/AwgPresentation/RulesStore.swift :: rules.rules.append(.init(matchers: [kind.empty], decision: .direct)) :: rules.rules.append(.init(matchers: [.domainSuffix([])], decision: .direct)) :: новое правило любого вида, а не только «domain ends with»
 app/Modules :: Sources/AwgPresentation/RuleKind.swift :: case .domainSuffix, .domainKeyword, .domainExact: values :: case .privateAddress: values :: смена доменного вида сохраняет домены
 app/Modules :: Sources/AwgPresentation/RulesStore.swift :: rules.rules.insert(contentsOf: items, at: destination - removedAbove) :: rules.rules.insert(contentsOf: items, at: min(destination, rules.rules.count)) :: перетаскивание ставит правило туда, где отпустили
+app/Modules :: Sources/AwgPresentation/RulesStore.swift :: guard let index = rules.rules.firstIndex(where: { $0.id == id }) else { return } :: let index = rules.rules.firstIndex(where: { $0.id == id }) ?? 0 :: посторонний текст, брошенный на список, правил не двигает
+app/Modules :: Sources/AwgPresentation/RulesEditorView.swift :: .onInsert(of: [.text]) { offset, providers in :: .onMove { rules.moveRules(fromOffsets: $0, toOffset: $1) }.onInsert(of: [.text]) { offset, providers in :: клик по полю правила ставит каретку, строка не перетаскивается целиком
 
 # ── Известно НЕ покрытое ──
 #
